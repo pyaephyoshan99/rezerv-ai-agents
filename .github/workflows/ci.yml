@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.22"
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: tests/fixtures/sample-dotnet-repo/global.json
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Ruff
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Mypy
+        run: uv run mypy src/
+      - name: Pytest
+        run: uv run pytest
+      - name: CLI smoke test
+        run: uv run rezerv-agents --help
+
+  worker-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build worker image
+        run: docker build -f docker/worker.Dockerfile -t rezerv-agents-worker .
+      - name: CLI works inside the image
+        run: docker run --rm rezerv-agents-worker rezerv-agents --help
+      - name: dotnet test on the fixture inside the image
+        run: |
+          docker run --rm \
+            -v "$PWD/tests/fixtures/sample-dotnet-repo:/fixture:ro" \
+            rezerv-agents-worker \
+            bash -c 'cp -r /fixture /work/repo && cd /work/repo && dotnet test --nologo'
