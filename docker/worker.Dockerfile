@@ -44,7 +44,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 COPY prompts ./prompts
 RUN uv sync --frozen --no-dev
-ENV PATH="/opt/rezerv-agents/.venv/bin:${PATH}"
+ENV PATH="/opt/rezerv-agents/.venv/bin:${PATH}" \
+    REZERV_PROMPTS_DIR=/opt/rezerv-agents/prompts
 
 # Unprivileged user; workspaces live under /work.
 RUN useradd --create-home --uid 10001 agent && mkdir -p /work && chown agent:agent /work

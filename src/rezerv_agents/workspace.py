@@ -218,3 +218,20 @@ class Workspace:
 
     async def remove(self) -> None:
         await asyncio.to_thread(shutil.rmtree, self.path, True)
+
+
+def next_run_id(*dirs: Path) -> str:
+    """Next free ``R-NNNN`` across the given directories (entries named ``R-NNNN`` or ``R-NNNN-*``).
+
+    A stopgap for the CLI milestones; from M4 run IDs come from the database.
+    """
+    highest = 0
+    pattern = re.compile(r"^R-(\d{4,})")
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for entry in directory.iterdir():
+            m = pattern.match(entry.name)
+            if m is not None:
+                highest = max(highest, int(m.group(1)))
+    return f"R-{highest + 1:04d}"

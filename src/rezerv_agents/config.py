@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     git: GitSettings = GitSettings()
     transcripts_dir: Path = Path("var/transcripts")
     workspaces_dir: Path = Path("var/workspaces")
+    runs_dir: Path = Path("var/runs")
+    prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod
     def settings_customise_sources(
@@ -115,6 +117,12 @@ class Settings(BaseSettings):
             YamlConfigSettingsSource(settings_cls),
             file_secret_settings,
         )
+
+
+def _default_prompts_dir() -> Path:
+    # src/rezerv_agents/config.py -> repository root /prompts (editable install and the worker image's
+    # /opt/rezerv-agents layout). Override with REZERV_PROMPTS_DIR when installed elsewhere.
+    return Path(__file__).resolve().parents[2] / "prompts"
 
 
 class ConfigFileError(Exception):
