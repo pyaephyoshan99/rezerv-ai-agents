@@ -1,4 +1,4 @@
-"""ClaudeSdkRuntime without calling the API: options, hook, result mapping, transcripts."""
+"""The SDK attempt code without calling the API: options, hook, result mapping, transcripts."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from rezerv_agents.config import AgentRole
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig
 from rezerv_agents.policy import build_write_policy
-from rezerv_agents.runtime.base import AgentRuntimeError, BudgetExceededError, RunBudget
+from rezerv_agents.runtime.base import AgentRuntimeError, BudgetExceededError, RunBudget, inline_json_schema
 from rezerv_agents.runtime.claude_sdk import (
     STRUCTURED_OUTPUT_TOOL,
     attempt_from_result,
@@ -45,7 +45,7 @@ def planner_options(ws: Path) -> Any:
         model="claude-opus-5-5",
         system_prompt="SYSTEM",
         workspace=ws,
-        output_schema=Plan,
+        output_schema=inline_json_schema(Plan),
         budget=RunBudget(max_turns=40, max_cost_usd=8),
         env={"ANTHROPIC_API_KEY": "test-key"},
     )

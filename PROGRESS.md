@@ -8,9 +8,144 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M1: Workspace, policy, commands | **Done, merged** (PR #3, 2026-12-07) |
 | M2: Runtime and Planner (CLI) | **Done, merged** (PR #4, 2026-12-07; real-model smoke test passed) |
 | M3: Tester, Coder, Reviewer and the loop (CLI) | **Done, merged** (PR #5, 2026-12-07; real-model smoke test passed) |
-| M4a: Persistence, state machine, resumable jobs | **Built; awaiting human review** (branch `m4-persistence`) |
-| M4b: Gateway, budgets, kill switch, worker isolation | Not started (after M4a is merged) |
+| M4a: Persistence, state machine, resumable jobs | **Done, merged** (PR #6, 2026-12-07; real-model smoke test passed) |
+| M4b: Gateway, budgets, kill switch, worker isolation | **Built; awaiting human review** (branch `m4b-gateway`); real-model smoke test pending |
 | M5–M9 | Not started |
+
+---
+
+## M4b: LLM gateway, budgets, kill switch, worker isolation (2026-12-07)
+
+From M4b, **agents never hold the Claude API key**. Only the control service holds it, and only its LLM gateway
+uses it. Each agent attempt runs in a separate worker process that can reach Claude only through the gateway,
+using a token that is valid for one job.
+
+### What was built
+- **Why a worker process.** The Claude Agent SDK starts the CLI with the *whole* parent environment
+  (checked in SDK 0.2.190), so an in-process agent would inherit the service's API key and database URL.
+  - The retry/validation loop and the output validators stay in the service (`runtime/subprocess.py`).
+  - Each attempt runs in `python -I -m rezerv_agents.worker`: JSON request on stdin, JSON reply on stdout
+    (`runtime/protocol.py`).
+  - The worker's environment is built from nothing (`worker_env`):
+    - `PATH`, `LANG`, `LC_ALL`, `TMPDIR` and `NUGET_PACKAGES` are passed through;
+    - `HOME` is a fresh temporary directory, deleted afterwards;
+    - `ANTHROPIC_BASE_URL` is the gateway and `ANTHROPIC_API_KEY` is the job's gateway token;
+    - the CLI's own small-model calls use the intake model, which has a price;
+    - telemetry, auto-update and error reporting are off.
+  - The in-process `ClaudeSdkRuntime` was **removed**, so nothing can run the SDK inside the service by
+    mistake. `SubprocessRuntime` refuses to run until it is bound to a gateway token.
+- **LLM gateway** (`gateway/`, FastAPI on localhost; §11):
+  - `POST /v1/messages`, streaming and non-streaming. `count_tokens` is forwarded but not recorded. Every
+    other path returns 404.
+  - Checks before each call, in order:
+    1. the token is known, not revoked, and its run is not finished;
+    2. the kill switch is off;
+    3. the model has a price;
+    4. the run, daily and monthly budgets are not reached.
+  - Then it forwards the request with the real key and records the call in `llm_calls`: tokens by kind,
+    cost, status and duration. For streams, usage is read from the SSE events.
+  - A refusal is returned as **403 `permission_error`** with a plain reason, and the reason is saved on the
+    token. The pipeline then moves the run to `NEEDS_HUMAN` with that reason. A non-priced model gets a 400;
+    an unreachable upstream gets a 502.
+- **Per-job tokens** (`run_tokens`): `rzg_…`, stored only as a SHA-256 hash. Each one is issued when a stage
+  job starts and revoked when the job ends, including on Ctrl-C. Tokens are redacted in logs.
+- **Budgets** (§10), computed from `llm_calls` (no counter table):
+  - per run: `max_cost_usd_per_run` from the repo's `.agents/config.yaml` ($8 in the sample);
+  - per UTC day: `gateway.daily_usd` ($50);
+  - per UTC month: `gateway.monthly_usd` ($500).
+
+  A run's cost shown by `show`/`runs` now comes from the gateway's records, so it includes every call the CLI
+  made.
+- **Kill switch** (stored in `settings`, with who and when):
+  - `rezerv-agents kill-switch on|off|status`;
+  - when on, the gateway refuses every call and no stage job starts. Working runs move to `NEEDS_HUMAN`;
+    runs waiting for approval keep waiting.
+- **CLI**:
+  - `run`, `resume` and `plan` start a gateway on a free localhost port for as long as they run; `serve` uses
+    `gateway.port` (8787).
+  - `plan` now goes through the database too. It stops at `AWAITING_APPROVAL` and prints how to approve.
+  - `show R-x` adds "Model calls (gateway)": the count and cost per stage.
+- Migration `0002`: `run_tokens`, `llm_calls`.
+
+### How to run
+```bash
+uv run rezerv-agents db upgrade                 # applies 0002
+export ANTHROPIC_API_KEY=...                    # read by the gateway only; never reaches a worker
+uv run rezerv-agents run --repo var/sample-repo --task-file tests/fixtures/tasks/midnight-bug.md --type bug
+uv run rezerv-agents show R-0005                # "Model calls (gateway)" per stage
+uv run rezerv-agents kill-switch on             # stop all model calls; `off` / `status`
+```
+
+### Prices used by the gateway (please confirm)
+From the official pricing page, checked 2026-12-07. USD per million tokens. They are in `config.py`
+(`DEFAULT_PRICES`). `REZERV_GATEWAY__PRICES` (JSON) replaces the whole table; it does not merge.
+
+| Model | Input | Output | Cache write 5 min | Cache write 1 h | Cache read |
+|---|---|---|---|---|---|
+| `claude-opus-5-5` | 4 | 20 | 5 | 8 | 0.20 |
+| `claude-sonnet-5-5` | 2 | 10 | 2.50 | 4 | 0.10 |
+| `claude-haiku-5-5`, prompt ≤ 100K tokens | 0.10 | 0.50 | 0.125 | 0.20 | 0.01 |
+| `claude-haiku-5-5`, prompt > 100K tokens | 0.50 | 2.50 | 0.625 | 1 | 0.05 |
+
+The prompt length counts input, cache reads and cache writes. Dated model IDs use their base ID's price. A model
+with no price is refused.
+
+### Tests (664 total, all passing; no network)
+- `test_gateway.py` (23):
+  - forwarding with the real key in place of the token; streaming; Bearer tokens; dated IDs;
+  - upstream errors passed back, and a 502 when the upstream is unreachable; `count_tokens`;
+  - **refusals**: an unknown, revoked or finished-run token; the kill switch; an unpriced model; a bad body;
+  - **budgets**: run, daily and monthly limits; last month's spending is not counted; other endpoints → 404.
+- `test_gateway_pricing.py` (24):
+  - usage parsing: the 5 min / 1 h split, streaming merge, bad values;
+  - price lookup: dated IDs, longest prefix, unknown models;
+  - cost, including the Haiku long-prompt threshold at exactly 100K tokens and one token over;
+  - every budget refusal message, and the exact-limit boundary.
+- `test_gateway_pipeline.py` (7):
+  - one token per job, revoked afterwards, and every call recorded with its stage;
+  - a budget refusal and a kill-switch refusal → `NEEDS_HUMAN` with the reason;
+  - the kill switch before a stage starts, and while a run waits for approval;
+  - real agents with no gateway → `FAILED`.
+- `tests/integration/test_gateway_cli.py` (5): the **real bundled CLI** in a real worker, through the real
+  gateway, against a fake Claude API:
+  - the structured answer comes back;
+  - the upstream sees only the real key and never the token;
+  - the cost equals the sum of `llm_calls`;
+  - a kill-switch refusal stops the CLI in about 1 s with nothing sent upstream;
+  - a revoked token gets nothing;
+  - the worker's environment holds no API key, database URL or other credentials;
+  - an unbound runtime refuses to run.
+- CLI: `plan` stops at the plan; the `kill-switch` command; `run` with the kill switch on starts nothing; real
+  agents need the key for the gateway only; `_agent_services` starts a gateway that answers a bad token with
+  403; fake agents get no gateway.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` and pytest all pass (664 tests), with Docker present.
+- Earlier in M4b, the real CLI was traced through the gateway. It made exactly one streaming `/v1/messages`
+  call per attempt and no background Haiku call.
+
+### Manual smoke test with the real model: TO DO
+Please run the "How to run" commands above. Check that:
+- the run ends `DONE`;
+- `show R-x` → "Model calls (gateway)" total equals the run cost;
+- `kill-switch on` during a second run moves it to `NEEDS_HUMAN` within seconds.
+
+### Assumptions and decisions (please review)
+- **Bad tokens get 403, not 401.** The CLI retries a 401 for about 3 minutes but stops at once on a 403.
+- **Tokens are per job, not per run.** A leaked token is useless once its stage ends.
+- **Budgets are checked before each call.** Calls already in flight can go slightly over a limit (approved).
+- Budget days and months are UTC calendar periods.
+- The worker's `HOME` is temporary, so it cannot read anyone's Claude login or settings. `NUGET_PACKAGES`
+  points to the real `~/.nuget/packages` so restores stay fast.
+- Not modelled in prices: the `inference_geo: "us"` 1.1× multiplier, fast mode, batch. The CLI uses none of them.
+- Workers are local processes for now; a container per run comes with the deployment work. The API key comes
+  from the environment until the secret store (open item 3) is set up.
+
+### Open questions
+- Still open from M4a: the Coder-round counting question and regression-guard tests (see M4a below).
+- The `dotnet format` "Unable to locate dotnet CLI" CI failure seen on M4a passed on a re-run. It may be flaky.
+  The fix options (passing `DOTNET_ROOT` through the command runner) touch the allowlist environment, so they
+  need your approval.
 
 ---
 
@@ -76,7 +211,7 @@ tokens, `llm_calls`, global budgets, the kill switch and worker isolation.
 ```bash
 docker compose -f docker/compose.dev.yml up -d --wait
 uv run rezerv-agents db upgrade
-export ANTHROPIC_API_KEY=...            # still needed by agents until M4b
+export ANTHROPIC_API_KEY=...            # from M4b: read by the gateway only
 uv run rezerv-agents run --repo <repo> --task-file task.md --type bug     # all in one terminal
 # or, split across terminals:
 uv run rezerv-agents serve

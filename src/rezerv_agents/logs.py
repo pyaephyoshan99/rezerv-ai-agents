@@ -24,6 +24,7 @@ CONTEXT_KEYS = ("run_id", "stage", "agent", "attempt")
 
 _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{8,}"),  # Anthropic API keys
+    re.compile(r"\brzg_[A-Za-z0-9_\-]{16,}"),  # LLM gateway run tokens
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),  # GitHub tokens
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{8,}"),

@@ -5,7 +5,12 @@ M4a tables:
 - ``run_events``: append-only, enforced by a trigger;
 - ``jobs``: the Postgres-backed job queue.
 
-``llm_calls``, ``budgets`` and run tokens arrive with the gateway (M4b); ``rule_proposals`` with M8.
+M4b tables (the LLM gateway):
+- ``run_tokens``: per-job gateway tokens (only their SHA-256 is stored);
+- ``llm_calls``: every model call with tokens and cost. Budgets are sums over it (no separate counter that
+  could drift); the limits live in config.
+
+``rule_proposals`` arrives with M8.
 Schema changes go through Alembic migrations in ``db/migrations``.
 """
 
@@ -151,3 +156,38 @@ class JobRow(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RunTokenRow(Base):
+    """A gateway token for one job of one run. Valid until revoked (job end) or the run stops."""
+
+    __tablename__ = "run_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 hex; never the token
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False, index=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"))
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    run_limit_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False), nullable=False)
+    refusal: Mapped[str | None] = mapped_column(Text)  # why the gateway last refused this token
+    created_at: Mapped[datetime] = _now()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LlmCallRow(Base):
+    __tablename__ = "llm_calls"
+    __table_args__ = (Index("llm_calls_created_at", "created_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cache_write_1h_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False), nullable=False, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = _now()

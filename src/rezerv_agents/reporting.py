@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from rezerv_agents.domain.results import Review, TestResult
 from rezerv_agents.domain.run import PlanVersion, Run, RunEvent, StageResult, cost_by_stage, total_usage
+from rezerv_agents.gateway.store import LlmCall
 from rezerv_agents.runtime.base import Usage
 from rezerv_agents.statemachine import RunState
 
@@ -98,6 +100,21 @@ def render_history(events: list[RunEvent], results: list[StageResult]) -> str:
         cost = f" ${result.cost_usd:.4f}" if result.cost_usd else ""
         first_line = result.summary.splitlines()[0] if result.summary else ""
         lines.append(f"  {label}: {result.status}{cost} - {first_line}")
+    return "\n".join(lines)
+
+
+def render_llm_calls(calls: Sequence[LlmCall]) -> str:
+    """Every model call the gateway recorded, summed per stage (the authoritative cost)."""
+    by_stage: dict[str, tuple[int, float]] = {}
+    for call in calls:
+        count, cost = by_stage.get(call.stage, (0, 0.0))
+        by_stage[call.stage] = (count + 1, cost + call.cost_usd)
+    total = sum(c.cost_usd for c in calls)
+    lines = [f"Model calls (gateway): {len(calls)}, ${total:.4f}"]
+    lines += [f"  {stage}: {count} call(s), ${cost:.4f}" for stage, (count, cost) in by_stage.items()]
+    failed = [c for c in calls if c.status_code >= 400]
+    if failed:
+        lines.append(f"  {len(failed)} call(s) failed upstream (status {failed[-1].status_code})")
     return "\n".join(lines)
 
 

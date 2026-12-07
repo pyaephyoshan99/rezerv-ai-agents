@@ -87,3 +87,19 @@ def test_exit_codes() -> None:
     assert exit_code(RunState.NEEDS_HUMAN) == 3
     assert exit_code(RunState.MANUAL_ONLY) == 3
     assert exit_code(RunState.AWAITING_APPROVAL) == EXIT_STILL_OPEN
+
+
+def test_llm_calls_summary_per_stage() -> None:
+    from rezerv_agents.gateway.store import LlmCall
+    from rezerv_agents.reporting import render_llm_calls
+
+    def call(stage: str, cost: float, status: int = 200) -> LlmCall:
+        return LlmCall(stage, "claude-sonnet-5-5", status, 10, 1, 0, 0, cost, NOW)
+
+    text = render_llm_calls([call("planning", 0.05), call("planning", 0.02), call("coding", 0.03, 529)])
+    assert text.splitlines() == [
+        "Model calls (gateway): 3, $0.1000",
+        "  planning: 2 call(s), $0.0700",
+        "  coding: 1 call(s), $0.0300",
+        "  1 call(s) failed upstream (status 529)",
+    ]

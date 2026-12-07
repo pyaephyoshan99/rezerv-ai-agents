@@ -54,35 +54,23 @@ def test_missing_settings_file_exits_2(tmp_path: Path) -> None:
     assert result.exit_code == 2
 
 
-def test_plan_command_with_fake_runtime(source_repo: Path, tmp_path: Path) -> None:
-    import json
+def test_plan_command_stops_at_the_plan(source_repo: Path, tmp_path: Path, database: str) -> None:
+    """`plan` runs intake, baseline and the Planner, prints the plan, and leaves the run waiting."""
+    from tests.unit import test_pipeline as tp
 
-    from rezerv_agents.cli import AppContext
-    from rezerv_agents.config import Settings
-    from rezerv_agents.runtime.fake import FakeRuntime, ScriptedAttempt
-    from tests.conftest import make_plan_dict
-
-    settings = Settings(
-        workspaces_dir=tmp_path / "ws", runs_dir=tmp_path / "runs", transcripts_dir=tmp_path / "t"
-    )
-    fake = FakeRuntime([ScriptedAttempt(output=make_plan_dict(bug=True), cost_usd=0.12)])
-    task_file = tmp_path / "task.md"
-    task_file.write_text("# Bookings crossing midnight fail\n\nA reservation from 23:00 to 01:00 throws.\n")
-
-    result = runner.invoke(
-        app,
-        ["plan", "--repo", str(source_repo), "--task-file", str(task_file), "--type", "bug"],
-        obj=AppContext(settings=settings, runtime_factory=lambda s: fake),
-    )
+    obj = _run_ctx(tmp_path, [tp.step_planner(cost=0.12)], [tp.BASELINE], database)
+    task_file = _task_file(tmp_path)
+    args = ["plan", "--repo", str(source_repo), "--task-file", str(task_file), "--type", "bug"]
+    result = runner.invoke(app, args, obj=obj)
     assert result.exit_code == 0, result.output
     assert "# Plan: Bookings crossing midnight fail" in result.output
-    saved = json.loads((tmp_path / "runs" / "R-0001" / "plan.json").read_text())
-    assert saved["run_id"] == "R-0001"
-    assert saved["branch"] == "agent/R-0001-bookings-crossing-midnight-fail"
-    assert saved["cost_usd"] == 0.12
-    assert saved["plan"]["acceptance_criteria"][0]["id"] == "AC1"
-    assert (tmp_path / "runs" / "R-0001" / "plan.md").exists()
+    assert "Run R-0001: AWAITING_APPROVAL: plan v1 ready for approval" in result.output
+    assert "Cost: $0.1200" in result.output
+    assert "Decide with: rezerv-agents approve R-0001" in result.output
     assert (tmp_path / "ws" / "R-0001").is_dir()
+
+    shown = runner.invoke(app, ["show", "R-0001"], obj=obj)
+    assert "Run R-0001: AWAITING_APPROVAL" in shown.output
 
 
 def test_plan_command_without_api_key_fails_cleanly(
@@ -104,27 +92,19 @@ def test_plan_command_without_api_key_fails_cleanly(
     assert not (tmp_path / "ws").exists()  # nothing created before the check
 
 
-def test_plan_command_rejects_non_git_repo(tmp_path: Path, sample_repo: Path) -> None:
+def test_plan_command_on_a_non_git_repo_fails_the_run(
+    tmp_path: Path, sample_repo: Path, database: str
+) -> None:
     import shutil
-
-    from rezerv_agents.cli import AppContext
-    from rezerv_agents.config import Settings
-    from rezerv_agents.runtime.fake import FakeRuntime
 
     plain = tmp_path / "plain"
     shutil.copytree(sample_repo, plain, ignore=shutil.ignore_patterns("bin", "obj"))
-    task_file = tmp_path / "task.md"
-    task_file.write_text("# x\n")
+    obj = _run_ctx(tmp_path, [], [], database)
     result = runner.invoke(
-        app,
-        ["plan", "--repo", str(plain), "--task-file", str(task_file)],
-        obj=AppContext(
-            settings=Settings(workspaces_dir=tmp_path / "ws", runs_dir=tmp_path / "runs"),
-            runtime_factory=lambda s: FakeRuntime([]),
-        ),
+        app, ["plan", "--repo", str(plain), "--task-file", str(_task_file(tmp_path))], obj=obj
     )
     assert result.exit_code == 1
-    assert "error:" in result.output
+    assert "Run R-0001: FAILED: GitError" in result.output
 
 
 # ---------------------------------------------------------------- run (M3)
@@ -388,3 +368,82 @@ def test_database_unreachable_is_a_clear_error(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "cannot reach the database at postgresql+asyncpg://rezerv:***@127.0.0.1:1/nothing" in result.output
     assert "secret-pw" not in result.output
+
+
+# ---------------------------------------------------------------- kill switch (M4b)
+
+
+def test_kill_switch_command(tmp_path: Path, database: str) -> None:
+    obj = _run_ctx(tmp_path, [], [], database)
+    assert "kill switch off" in runner.invoke(app, ["kill-switch"], obj=obj).output
+    on = runner.invoke(app, ["kill-switch", "on"], obj=obj)
+    assert on.exit_code == 0, on.output
+    assert "kill switch ON: all model calls are refused (set by " in on.output
+    assert "kill switch ON" in runner.invoke(app, ["kill-switch", "status"], obj=obj).output
+    assert "kill switch off" in runner.invoke(app, ["kill-switch", "off"], obj=obj).output
+    assert runner.invoke(app, ["kill-switch", "maybe"], obj=obj).exit_code == 2
+
+
+def test_run_with_the_kill_switch_on_starts_nothing(source_repo: Path, tmp_path: Path, database: str) -> None:
+    from tests.unit import test_pipeline as tp
+
+    obj = _run_ctx(tmp_path, [tp.step_planner()], [tp.BASELINE], database)
+    runner.invoke(app, ["kill-switch", "on"], obj=obj)
+    args = ["run", "--repo", str(source_repo), "--task-file", str(_task_file(tmp_path))]
+    result = runner.invoke(app, args, obj=obj)
+    assert result.exit_code == 3
+    assert "NEEDS_HUMAN: kill switch is on: the stage was not started" in result.output
+
+
+def test_real_agents_need_the_key_for_the_gateway_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rezerv_agents.cli import AppContext, MissingCredentialsError, _agents
+    from rezerv_agents.config import Settings
+    from rezerv_agents.runtime.subprocess import SubprocessRuntime
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+    agents = _agents(AppContext(settings=Settings()))
+    assert isinstance(agents.runtime, SubprocessRuntime)
+    assert agents.api_key == "sk-ant-test-key"
+    assert "ANTHROPIC_API_KEY" not in str(vars(agents.runtime.settings))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    with pytest.raises(MissingCredentialsError):
+        _agents(AppContext(settings=Settings()))
+
+
+async def test_real_agents_get_a_running_gateway(db: object, tmp_path: Path) -> None:
+    import httpx
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from rezerv_agents.cli import Agents, AppContext, _agent_services
+    from rezerv_agents.config import Settings
+    from rezerv_agents.db.store import RunStore
+    from rezerv_agents.runtime.subprocess import SubprocessRuntime
+
+    assert isinstance(db, AsyncEngine)
+    settings = Settings(transcripts_dir=tmp_path)
+    agents = Agents(runtime=SubprocessRuntime(settings=settings), api_key="sk-ant-test-key")
+    async with _agent_services(AppContext(settings=settings), agents, RunStore(db), port=0) as services:
+        assert services.gateway is not None
+        assert services.gateway.base_url.startswith("http://127.0.0.1:")
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{services.gateway.base_url}/v1/messages",
+                headers={"x-api-key": "rzg_not-a-real-token-at-all"},
+                json={"model": "claude-sonnet-5-5", "messages": []},
+            )
+    assert response.status_code == 403
+    assert response.json()["error"]["type"] == "permission_error"
+
+
+async def test_fake_agents_get_no_gateway(db: object, tmp_path: Path) -> None:
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from rezerv_agents.cli import Agents, AppContext, _agent_services
+    from rezerv_agents.config import Settings
+    from rezerv_agents.db.store import RunStore
+    from rezerv_agents.runtime.fake import FakeRuntime
+
+    assert isinstance(db, AsyncEngine)
+    agents = Agents(runtime=FakeRuntime([]), api_key=None)
+    async with _agent_services(AppContext(settings=Settings()), agents, RunStore(db), port=0) as services:
+        assert services.gateway is None

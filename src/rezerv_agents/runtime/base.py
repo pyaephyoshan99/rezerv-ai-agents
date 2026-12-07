@@ -1,9 +1,10 @@
 """The ``AgentRuntime`` interface (BUILD_SPEC.md section 6.1) and shared output validation.
 
-Every agent call goes through ``AgentRuntime.run``. Implementations: ``ClaudeSdkRuntime`` (real model) and
-``FakeRuntime`` (scripted, for tests). Both use ``validated_run`` so the retry rule is identical:
-output must validate against ``output_schema`` (and the optional ``validator``); on invalid output the agent
-is asked once more with the validation error; a second failure fails the stage.
+Every agent call goes through ``AgentRuntime.run``. Implementations: ``BoundSubprocessRuntime`` (real model,
+in a worker process through the LLM gateway) and ``FakeRuntime`` (scripted, for tests). Both use
+``validated_run`` so the retry rule is identical: output must validate against ``output_schema`` (and the
+optional ``validator``); on invalid output the agent is asked once more with the validation error; a second
+failure fails the stage.
 """
 
 from __future__ import annotations
