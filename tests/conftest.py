@@ -147,7 +147,8 @@ async def db(pg_url: str) -> object:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE llm_calls, run_tokens, jobs, plans, stage_results, run_events, settings, runs "
+                "TRUNCATE rule_proposals, webhook_deliveries, llm_calls, run_tokens, jobs, plans, "
+                "stage_results, run_events, settings, runs "
                 "RESTART IDENTITY CASCADE"
             )
         )

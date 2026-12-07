@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -10,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import typer
 
@@ -24,6 +25,7 @@ from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, config_path, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.domain.task import Task, TaskType, task_from_markdown
+from rezerv_agents.integrations.github import GitHubCredentials, GitHubNotConfiguredError, load_credentials
 from rezerv_agents.jobs import Approval, JobRunner
 from rezerv_agents.logs import configure_logging
 from rezerv_agents.pipeline import GatewayAccess, Services
@@ -67,6 +69,11 @@ def upstream_api_key() -> str:
     return key
 
 
+def default_github_credentials(settings: Settings) -> GitHubCredentials:
+    """The GitHub App's key and webhook secret, from this process's environment (section 8.2)."""
+    return load_credentials(settings.github, os.environ)
+
+
 def default_checks_factory(workspace: Path, repo_config: RepoConfig, settings: Settings) -> CheckRunner:
     return RepoCheckRunner(workspace=workspace, repo_config=repo_config, command_settings=settings.commands)
 
@@ -76,6 +83,8 @@ class AppContext:
     settings: Settings
     runtime_factory: Callable[[Settings], AnyRuntime] = default_runtime_factory
     checks_factory: Callable[[Path, RepoConfig, Settings], CheckRunner] = default_checks_factory
+    github_credentials: Callable[[Settings], GitHubCredentials] = default_github_credentials
+    github_transport: Any = None  # an httpx transport for GitHub API calls (tests); None = the network
 
 
 @app.callback()
@@ -111,7 +120,7 @@ def show_models(ctx: typer.Context) -> None:
         typer.echo(f"{role}: {model}")
 
 
-RepoOption = Annotated[
+RepoPathOption = Annotated[
     Path,
     typer.Option(
         "--repo",
@@ -122,10 +131,34 @@ RepoOption = Annotated[
         resolve_path=True,
     ),
 ]
+RepoOption = Annotated[
+    str,
+    typer.Option(
+        "--repo",
+        help="The target repo: a local path (the branch stays local), or owner/name of a GitHub repo listed "
+        "in github.repos (the branch is pushed and a draft PR opened).",
+    ),
+]
+
+
+def _target_repo(settings: Settings, repo: str) -> str:
+    """``owner/name`` for a configured GitHub repo; otherwise a local repo path, resolved and checked."""
+    if settings.github.is_github_repo(repo):
+        return repo
+    path = Path(repo).expanduser().resolve()
+    if not path.is_dir():
+        hint = (
+            " (to use a GitHub repo, list it in github.repos)"
+            if "/" in repo and not path.parent.exists()
+            else ""
+        )
+        raise RepoConfigError(f"{repo}: not a directory{hint}")
+    load_repo_config(path)
+    return str(path)
 
 
 @app.command("validate-config")
-def validate_config(repo: RepoOption) -> None:
+def validate_config(repo: RepoPathOption) -> None:
     """Validate a target repo's .agents/config.yaml."""
     try:
         cfg = load_repo_config(repo)
@@ -167,12 +200,12 @@ def plan(
     app_ctx: AppContext = ctx.obj
     settings = app_ctx.settings
     try:
-        load_repo_config(repo)
+        target = _target_repo(settings, repo)
         task = _load_task(task_file, task_type, title)
-        agents = _agents(app_ctx)
+        agents = _agents(app_ctx, github_needed=settings.github.is_github_repo(target))
 
         async def main(store: RunStore) -> tuple[Run, str]:
-            created = await _submit(store, settings, repo, task)
+            created = await _submit(store, settings, target, task)
             _notify(f"[{created.id}] submitted: {task.title}")
             async with _agent_services(app_ctx, agents, store, port=0) as services:
                 final = await JobRunner(store, services).run_until_idle(created.id)
@@ -305,52 +338,105 @@ async def _terminal_approver(plan: Plan, markdown: str) -> Approval:
 class Agents:
     runtime: AnyRuntime
     api_key: str | None  # set for real agents: the gateway needs it
+    github: GitHubCredentials | None = None  # set when GitHub is configured and its credentials are present
 
 
-def _agents(app_ctx: AppContext) -> Agents:
-    """The agent runtime, and the upstream key when real agents need the gateway. Fails before any work."""
-    runtime = app_ctx.runtime_factory(app_ctx.settings)
+def _agents(app_ctx: AppContext, *, github_needed: bool = False) -> Agents:
+    """The agent runtime, the upstream key (real agents) and GitHub credentials. Fails before any work."""
+    settings = app_ctx.settings
+    github: GitHubCredentials | None = None
+    if settings.github.enabled or github_needed:
+        try:
+            github = app_ctx.github_credentials(settings)
+        except GitHubNotConfiguredError as exc:
+            if github_needed:
+                raise MissingCredentialsError(str(exc)) from exc
+    runtime = app_ctx.runtime_factory(settings)
     if isinstance(runtime, SubprocessRuntime):
-        return Agents(runtime=runtime, api_key=upstream_api_key())
-    return Agents(runtime=runtime, api_key=None)
+        return Agents(runtime=runtime, api_key=upstream_api_key(), github=github)
+    return Agents(runtime=runtime, api_key=None, github=github)
+
+
+def _require_github(settings: Settings, agents: Agents, run: Run) -> None:
+    if settings.github.is_github_repo(run.repo) and agents.github is None:
+        raise MissingCredentialsError(
+            f"{run.id} works on {run.repo}, but the GitHub App's credentials are not set in this shell"
+        )
 
 
 @asynccontextmanager
 async def _agent_services(
-    app_ctx: AppContext, agents: Agents, store: RunStore, *, port: int
+    app_ctx: AppContext, agents: Agents, store: RunStore, *, port: int, webhook_port: int | None = None
 ) -> AsyncIterator[Services]:
-    """Services for stage jobs. For real agents, also runs the LLM gateway on localhost for the duration."""
-    settings = app_ctx.settings
-    if agents.api_key is None:
-        yield Services(
-            settings=settings, runtime=agents.runtime, checks_factory=app_ctx.checks_factory, notify=_notify
-        )
-        return
+    """Services for stage jobs, open for the duration.
+
+    Real agents get the LLM gateway on localhost. With GitHub credentials, jobs get a GitHub client; with
+    ``webhook_port`` (``serve``) the webhook endpoint is served too.
+    """
     import httpx
 
-    from rezerv_agents.gateway.app import create_gateway_app
-    from rezerv_agents.gateway.server import GatewayServer
-    from rezerv_agents.gateway.store import GatewayStore
+    settings = app_ctx.settings
+    async with contextlib.AsyncExitStack() as stack:
+        github = None
+        if agents.github is not None:
+            from rezerv_agents.integrations.github import GitHubClient
 
-    gateway_store = GatewayStore(store.engine)
-    timeout = httpx.Timeout(settings.gateway.upstream_timeout_seconds, connect=30)
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        gateway_app = create_gateway_app(
-            store=gateway_store, runs=store, settings=settings.gateway, api_key=agents.api_key, client=client
-        )
-        async with GatewayServer(gateway_app, host=settings.gateway.host, port=port) as base_url:
-            yield Services(
-                settings=settings,
-                runtime=agents.runtime,
-                checks_factory=app_ctx.checks_factory,
-                notify=_notify,
-                gateway=GatewayAccess(base_url=base_url, store=gateway_store),
+            http = await stack.enter_async_context(
+                httpx.AsyncClient(timeout=settings.github.timeout_seconds, transport=app_ctx.github_transport)
             )
+            github = GitHubClient(settings=settings.github, credentials=agents.github, client=http)
+            if webhook_port is not None:
+                from rezerv_agents.api.app import GITHUB_WEBHOOK_PATH, create_api_app
+                from rezerv_agents.api.github_webhooks import GitHubWebhooks
+                from rezerv_agents.gateway.server import LocalServer
+
+                webhooks = GitHubWebhooks(
+                    store=store, settings=settings, github=github, secret=agents.github.webhook_secret
+                )
+                api_url = await stack.enter_async_context(
+                    LocalServer(
+                        create_api_app(github=webhooks), host=settings.github.webhook_host, port=webhook_port
+                    )
+                )
+                _notify(f"GitHub webhooks at {api_url}{GITHUB_WEBHOOK_PATH}")
+        gateway = None
+        if agents.api_key is not None:
+            from rezerv_agents.gateway.app import create_gateway_app
+            from rezerv_agents.gateway.server import GatewayServer
+            from rezerv_agents.gateway.store import GatewayStore
+
+            gateway_store = GatewayStore(store.engine)
+            timeout = httpx.Timeout(settings.gateway.upstream_timeout_seconds, connect=30)
+            client = await stack.enter_async_context(httpx.AsyncClient(timeout=timeout))
+            gateway_app = create_gateway_app(
+                store=gateway_store,
+                runs=store,
+                settings=settings.gateway,
+                api_key=agents.api_key,
+                client=client,
+            )
+            base_url = await stack.enter_async_context(
+                GatewayServer(gateway_app, host=settings.gateway.host, port=port)
+            )
+            gateway = GatewayAccess(base_url=base_url, store=gateway_store)
+        yield Services(
+            settings=settings,
+            runtime=agents.runtime,
+            checks_factory=app_ctx.checks_factory,
+            notify=_notify,
+            gateway=gateway,
+            github=github,
+        )
 
 
 async def _finish(store: RunStore, settings: Settings, run: Run) -> str:
     """Summary for the terminal; when the run has stopped, also save run.json and plan.md."""
     results = await store.stage_results(run.id)
+    if run.state == RunState.PR_OPEN and run.pr_number is not None:
+        url = f"{settings.github.git_url.rstrip('/')}/{run.repo}/pull/{run.pr_number}"
+        return render_summary(run, results) + (
+            f"\nPull request: {url}\n`rezerv-agents serve` handles `/agent fix`, `/remember` and the merge."
+        )
     if run.state not in TERMINAL:
         return render_summary(run, results)
     plans = await store.plans(run.id)
@@ -379,10 +465,8 @@ def _min_number(settings: Settings) -> int:
     return int(next_run_id(settings.workspaces_dir, settings.runs_dir)[2:]) - 1
 
 
-async def _submit(store: RunStore, settings: Settings, repo: Path, task: Task) -> Run:
-    return await store.create_run(
-        task=task, repo=str(repo), created_by=_actor(), min_number=_min_number(settings)
-    )
+async def _submit(store: RunStore, settings: Settings, repo: str, task: Task) -> Run:
+    return await store.create_run(task=task, repo=repo, created_by=_actor(), min_number=_min_number(settings))
 
 
 @app.command()
@@ -396,9 +480,9 @@ def submit(
     """Queue a task. `serve` picks it up; approve the plan with `approve`/`revise`/`stop`."""
     settings: Settings = ctx.obj.settings
     try:
-        load_repo_config(repo)
+        target = _target_repo(settings, repo)
         task = _load_task(task_file, task_type, title)
-        run = asyncio.run(_with_store(settings, lambda store: _submit(store, settings, repo, task)))
+        run = asyncio.run(_with_store(settings, lambda store: _submit(store, settings, target, task)))
     except (RepoConfigError, DatabaseUnavailableError) as exc:
         raise _fail(exc) from exc
     typer.echo(f"{run.id} queued: {task.title}")
@@ -406,12 +490,15 @@ def submit(
 
 @app.command()
 def serve(ctx: typer.Context) -> None:
-    """Run queued jobs until stopped. Ctrl-C once: finish the current stage. Twice: interrupt it."""
+    """Run queued jobs until stopped. Ctrl-C once: finish the current stage. Twice: interrupt it.
+
+    With GitHub configured, also serves the webhook endpoint (`/agent fix`, `/remember`, merged/closed PRs).
+    """
     import signal
 
     app_ctx: AppContext = ctx.obj
     try:
-        agents = _agents(app_ctx)
+        agents = _agents(app_ctx, github_needed=app_ctx.settings.github.enabled)
     except MissingCredentialsError as exc:
         raise _fail(exc) from exc
 
@@ -429,7 +516,10 @@ def serve(ctx: typer.Context) -> None:
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, on_signal)
-        async with _agent_services(app_ctx, agents, store, port=app_ctx.settings.gateway.port) as services:
+        webhook_port = app_ctx.settings.github.webhook_port if agents.github else None
+        async with _agent_services(
+            app_ctx, agents, store, port=app_ctx.settings.gateway.port, webhook_port=webhook_port
+        ) as services:
             runner = JobRunner(store, services)
             where = f", gateway at {services.gateway.base_url}" if services.gateway else ""
             _notify(
@@ -455,21 +545,25 @@ def run(
     task_type: TaskTypeOption = "feature",
     title: TitleOption = None,
 ) -> None:
-    """Submit a task and run it here: plan, approval in the terminal, tests, code, review. Local branch only.
+    """Submit a task and run it here: plan, approval in the terminal, tests, code, review.
 
-    Exit code: 0 done or cancelled, 1 failed, 3 needs a human (manual-only, checks or review not passing).
+    A local --repo path ends with a local branch. A GitHub repo (owner/name in github.repos) ends with the
+    branch pushed and a draft PR open; `serve` then handles `/agent fix` and the merge.
+
+    Exit code: 0 done, cancelled or PR open; 1 failed; 3 needs a human (manual-only, checks or review not
+    passing).
     """
     app_ctx: AppContext = ctx.obj
     settings = app_ctx.settings
     run_id: str | None = None
     try:
-        load_repo_config(repo)
+        target = _target_repo(settings, repo)
         task = _load_task(task_file, task_type, title)
-        agents = _agents(app_ctx)
+        agents = _agents(app_ctx, github_needed=settings.github.is_github_repo(target))
 
         async def main(store: RunStore) -> tuple[Run, str]:
             nonlocal run_id
-            created = await _submit(store, settings, repo, task)
+            created = await _submit(store, settings, target, task)
             run_id = created.id
             _notify(f"[{created.id}] submitted: {task.title}")
             async with _agent_services(app_ctx, agents, store, port=0) as services:
@@ -500,6 +594,7 @@ def resume(ctx: typer.Context, run_id: RunIdArgument) -> None:
             run = await store.get_run(run_id)
             if run.state in TERMINAL:
                 return run, await _finish(store, settings, run)
+            _require_github(settings, agents, run)
             _notify(f"[{run.id}] resuming in {run.state.value}")
             async with _agent_services(app_ctx, agents, store, port=0) as services:
                 final = await JobRunner(store, services).drive(run.id, _terminal_approver, actor=_actor())

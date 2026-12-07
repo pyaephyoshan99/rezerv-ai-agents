@@ -12,11 +12,18 @@ new process.
     test      APPROVED   Tester + fail-first check (one retry), commit          CODING (+code 1)
     code n    CODING     Coder round n, guard, commit, build/tests/static       REVIEWING (+review n),
                                                                             CODING (+code n+1)
-    review n  REVIEWING  Reviewer                                               DONE, CODING (+code n+1)
+    review n  REVIEWING  Reviewer                                               DONE (local run),
+                                                                            REVIEWING (+publish),
+                                                                            CODING (+code n+1)
+    publish   REVIEWING  push agent/* branch, open the draft PR or update it   PR_OPEN
+    (human)   PR_OPEN    `/agent fix`: CODING (+code, a new cycle); merged: DONE; closed: CANCELLED
 
-Any stage may end in NEEDS_HUMAN (budget, early stop, rounds exhausted, guard, interrupted) or FAILED
-(agent or workspace errors). At most ``1 + max_review_rounds`` Coder rounds; the same failure 3 times
-stops early.
+GitHub runs (``--repo owner/name``, one of ``github.repos``) are cloned with an installation token and end
+in ``PR_OPEN``; local-path runs end in ``DONE`` with a local branch, as before.
+
+Any stage may end in NEEDS_HUMAN (budget, early stop, rounds exhausted, guard, interrupted, push rejected,
+GitHub errors) or FAILED (agent or workspace errors). Each cycle (the first, then each `/agent fix`) has at
+most ``1 + max_review_rounds`` Coder rounds; the same failure 3 times in a run stops early.
 Hand-offs between agents are structured outputs from ``stage_results``, never transcripts (section 12.2).
 """
 
@@ -29,7 +36,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from rezerv_agents.agents.coder import run_coder
 from rezerv_agents.agents.intake import assess_plan, assess_task
@@ -55,8 +62,10 @@ from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, load_r
 from rezerv_agents.domain.results import CodeResult, Review, ReviewIssue, TestResult
 from rezerv_agents.domain.run import Job, JobKind, Run, StageName, StageResult
 from rezerv_agents.gateway.store import GatewayStore
+from rezerv_agents.integrations.github import GitHubError, PullRequest, clone_url
 from rezerv_agents.logs import get_logger
 from rezerv_agents.policy import build_write_policy
+from rezerv_agents.reporting import pr_title, render_fix_comment, render_pr_body
 from rezerv_agents.runtime.base import (
     AgentResult,
     AgentRuntime,
@@ -67,8 +76,13 @@ from rezerv_agents.runtime.base import (
     agent_budget,
 )
 from rezerv_agents.runtime.subprocess import GatewayCredentials, SubprocessRuntime
-from rezerv_agents.statemachine import RunState
-from rezerv_agents.workspace import Workspace, WorkspaceError
+from rezerv_agents.statemachine import InvalidTransitionError, RunState
+from rezerv_agents.workspace import (
+    BranchDivergedError,
+    PushRejectedError,
+    Workspace,
+    WorkspaceError,
+)
 
 EARLY_STOP_REPEATS = 3  # section 12.4
 MAX_TESTER_ATTEMPTS = 2  # first try + one retry with the fail-first feedback (section 7.4)
@@ -84,6 +98,7 @@ JOB_STAGE: dict[JobKind, StageName] = {
     "test": "testing",
     "code": "coding",
     "review": "reviewing",
+    "publish": "publish",
 }
 
 EXPECTED_STATE: dict[JobKind, RunState] = {
@@ -92,6 +107,7 @@ EXPECTED_STATE: dict[JobKind, RunState] = {
     "test": RunState.APPROVED,
     "code": RunState.CODING,
     "review": RunState.REVIEWING,
+    "publish": RunState.REVIEWING,
 }
 
 
@@ -107,6 +123,22 @@ class GatewayAccess:
     store: GatewayStore
 
 
+class GitHubApi(Protocol):
+    """What stage jobs need from GitHub (``integrations.github.GitHubClient``; a fake in tests)."""
+
+    async def git_env(self, repo: str) -> dict[str, str]: ...
+
+    async def create_draft_pr(
+        self, repo: str, *, head: str, base: str, title: str, body: str
+    ) -> PullRequest: ...
+
+    async def find_open_pr(self, repo: str, *, head: str) -> PullRequest | None: ...
+
+    async def update_pr_body(self, repo: str, number: int, body: str) -> None: ...
+
+    async def comment(self, repo: str, number: int, body: str) -> None: ...
+
+
 @dataclass
 class Services:
     """What stage jobs need besides the store. Passed explicitly (no global state).
@@ -120,6 +152,7 @@ class Services:
     checks_factory: ChecksFactory
     notify: Notifier = _ignore
     gateway: GatewayAccess | None = None
+    github: GitHubApi | None = None  # required for runs on a GitHub repo (section 8.2)
 
 
 class StopRun(Exception):  # noqa: N818 - control flow, not an error
@@ -179,6 +212,32 @@ class JobContext:
         gateway = self.services.gateway
         if gateway is not None and self.token is not None:
             await gateway.store.revoke(self.token)
+
+    # ------------------------------------------------------------------ GitHub
+
+    def github_repo(self) -> str | None:
+        """``owner/name`` if this run works on a configured GitHub repo, else None (a local path)."""
+        settings = self.services.settings.github
+        return self.run.repo if settings.is_github_repo(self.run.repo) else None
+
+    def github(self) -> GitHubApi:
+        if self.services.github is None:  # a setup error, not something a person can fix on the PR
+            raise StopRun(
+                RunState.FAILED, f"{self.run.repo} is a GitHub repo, but GitHub is not set up in this process"
+            )
+        return self.services.github
+
+    async def git_auth(self) -> dict[str, str] | None:
+        repo = self.github_repo()
+        return await self.github().git_env(repo) if repo else None
+
+    async def fix_instruction(self, number: int | None) -> str | None:
+        if not number:
+            return None
+        for result in await self.store.stage_results(self.run.id, "fix_request"):
+            if result.attempt == number and result.output:
+                return str(result.output.get("instruction", ""))
+        raise StopRun(RunState.FAILED, f"/agent fix #{number} not found")
 
     # ------------------------------------------------------------------ workspace and config
 
@@ -275,7 +334,11 @@ async def handle_intake(ctx: JobContext) -> Change:
     run = await ctx.store.transition(ctx.run.id, RunState.INTAKE, reason="intake started")
     ctx.run = run
     started = time.monotonic()
-    source_config = load_repo_config(Path(run.repo))
+    workspace: Workspace | None = None
+    if ctx.github_repo() is None:
+        source_config = load_repo_config(Path(run.repo))
+    else:
+        workspace, source_config = await _clone_github_repo(ctx)
     intake = assess_task(run.task, source_config)
     ctx.record(
         "intake",
@@ -285,16 +348,19 @@ async def handle_intake(ctx: JobContext) -> Change:
         output=intake.model_dump(),
     )
     if intake.decision != "proceed":
+        if workspace is not None:
+            await workspace.remove()
         raise StopRun(RunState.MANUAL_ONLY, f"intake decided {intake.decision}: {'; '.join(intake.reasons)}")
 
-    workspace = await Workspace.create(
-        source=run.repo,
-        run_id=run.id,
-        title=run.task.title,
-        base_branch=source_config.base_branch,
-        workspaces_dir=ctx.services.settings.workspaces_dir,
-        git=ctx.services.settings.git,
-    )
+    if workspace is None:
+        workspace = await Workspace.create(
+            source=run.repo,
+            run_id=run.id,
+            title=run.task.title,
+            base_branch=source_config.base_branch,
+            workspaces_dir=ctx.services.settings.workspaces_dir,
+            git=ctx.services.settings.git,
+        )
     ctx.run = await ctx.store.apply(
         run.id,
         Change(
@@ -435,9 +501,13 @@ async def handle_test(ctx: JobContext) -> Change:
 
 
 async def handle_code(ctx: JobContext) -> Change:
+    cycle = Cycle.of(ctx.job.payload)
+    round_number = cycle.round
+    fix_instruction = await ctx.fix_instruction(cycle.fix)
+    if cycle.fix and round_number == cycle.first_round:
+        cycle = cycle.with_since(await _sync_branch_for_fix(ctx))
     run, workspace, repo_config = ctx.run, ctx.workspace, ctx.repo_config
-    round_number = int(ctx.job.payload.get("round", 1))
-    max_rounds = 1 + repo_config.budget.max_review_rounds
+    max_rounds = cycle.first_round + repo_config.budget.max_review_rounds
     plan = await ctx.approved_plan()
     tests_result = await ctx.latest("testing")
     fail_first = await ctx.latest("fail_first", ok=True)
@@ -449,7 +519,9 @@ async def handle_code(ctx: JobContext) -> Change:
     ):
         raise StopRun(RunState.FAILED, "no accepted tests found")
     tests = TestResult.model_validate(tests_result.output)
-    tester_commit = str(fail_first.ground_truth["commit"])
+    # The guard checks what the Coder changed: since the Tester's commit, or in a fix cycle since the branch
+    # head the cycle started from (so commits a person pushed to the branch are not blamed on the Coder).
+    guard_since = cycle.since or str(fail_first.ground_truth["commit"])
 
     all_checks = await ctx.store.stage_results(run.id, "checks")
     previous_check = next((c for c in reversed(all_checks) if c.attempt == round_number - 1), None)
@@ -480,11 +552,12 @@ async def handle_code(ctx: JobContext) -> Change:
         budget=ctx.budget(),
         review_issues=review_issues,
         check_feedback=check_feedback,
+        fix_instruction=fix_instruction,
     )
     code: CodeResult = result.output
 
     coder_policy = build_write_policy(AgentRole.CODER, workspace.path, repo_config)
-    changed = [c.path for c in await workspace.changed_files(since=tester_commit)]
+    changed = [c.path for c in await workspace.changed_files(since=guard_since)]
     problems = guard_changed_paths(changed, coder_policy, repo_config.risk.manual_only)
     if problems:
         ctx.record("coding", False, "; ".join(problems), attempt=round_number, started=started, result=result)
@@ -519,7 +592,7 @@ async def handle_code(ctx: JobContext) -> Change:
     if verdict.ok:
         return Change(
             transitions=[(RunState.REVIEWING, f"round {round_number}: all checks pass")],
-            next_job=("review", {"round": round_number}),
+            next_job=("review", cycle.payload()),
         )
     seen = Counter(str((c.ground_truth or {}).get("signature") or c.summary) for c in all_checks if not c.ok)
     seen[verdict.signature or verdict.reason] += 1
@@ -534,12 +607,13 @@ async def handle_code(ctx: JobContext) -> Change:
             f"review rounds exhausted ({repo_config.budget.max_review_rounds} rounds after the first): "
             f"checks still failing: {verdict.reason}",
         )
-    return Change(next_job=("code", {"round": round_number + 1}))
+    return Change(next_job=("code", cycle.next_round().payload()))
 
 
 async def handle_review(ctx: JobContext) -> Change:
     run, workspace, repo_config = ctx.run, ctx.workspace, ctx.repo_config
-    round_number = int(ctx.job.payload.get("round", 1))
+    cycle = Cycle.of(ctx.job.payload)
+    round_number = cycle.round
     plan = await ctx.approved_plan()
     checks = await ctx.latest("checks", ok=True)
     check_results = str((checks.ground_truth or {}).get("check_results", "")) if checks else ""
@@ -555,6 +629,7 @@ async def handle_review(ctx: JobContext) -> Change:
         check_results=check_results,
         round_number=round_number,
         budget=ctx.budget(),
+        fix_instruction=await ctx.fix_instruction(cycle.fix),
     )
     review = result.output
     ctx.record(
@@ -566,13 +641,14 @@ async def handle_review(ctx: JobContext) -> Change:
         result=result,
     )
     if review.verdict == "approve":
-        # M5 moves approved runs to PR_OPEN; until GitHub is integrated every run is local.
+        if ctx.github_repo() is not None:
+            return Change(next_job=("publish", cycle.payload()))
         return Change(
             transitions=[
                 (RunState.DONE, "local run: branch ready; the Reviewer approved and all checks pass")
             ]
         )
-    if round_number + 1 > 1 + repo_config.budget.max_review_rounds:
+    if round_number + 1 > cycle.first_round + repo_config.budget.max_review_rounds:
         raise StopRun(
             RunState.NEEDS_HUMAN,
             f"review rounds exhausted ({repo_config.budget.max_review_rounds} rounds after the first): "
@@ -580,8 +656,58 @@ async def handle_review(ctx: JobContext) -> Change:
         )
     return Change(
         transitions=[(RunState.CODING, f"the Reviewer requested changes ({len(review.issues)} issue(s))")],
-        next_job=("code", {"round": round_number + 1}),
+        next_job=("code", cycle.next_round().payload()),
     )
+
+
+async def handle_publish(ctx: JobContext) -> Change:
+    """Push the branch and open the draft PR (or, after `/agent fix`, update it). Section 8.2."""
+    run, workspace = ctx.run, ctx.workspace
+    repo = ctx.github_repo()
+    if repo is None:
+        raise StopRun(RunState.FAILED, f"{run.repo} is not a GitHub repo; nothing to publish")
+    github = ctx.github()
+    cycle = Cycle.of(ctx.job.payload)
+    started = time.monotonic()
+    sha = await workspace.push(auth_env=await ctx.git_auth())
+    versions = [v for v in await ctx.store.plans(run.id) if v.approved_by]
+    if not versions:
+        raise StopRun(RunState.FAILED, "no approved plan found")
+    results = await ctx.store.stage_results(run.id)
+    body = render_pr_body(run, versions[-1].plan, versions[-1].approved_by, results)
+
+    number = run.pr_number
+    if number is None:
+        existing = await github.find_open_pr(repo, head=workspace.branch)
+        if existing is None:
+            pr = await github.create_draft_pr(
+                repo, head=workspace.branch, base=ctx.repo_config.base_branch, title=pr_title(run), body=body
+            )
+            ctx.record(
+                "publish",
+                True,
+                f"draft PR #{pr.number} opened: {pr.url}",
+                started=started,
+                ground_truth={"sha": sha, "pr": pr.number, "url": pr.url},
+            )
+            return Change(
+                run_fields={"pr_number": pr.number},
+                transitions=[(RunState.PR_OPEN, f"draft PR #{pr.number} opened")],
+            )
+        number = existing.number  # a retried publish: the PR was opened before the crash
+    await github.update_pr_body(repo, number, body)
+    if cycle.fix:
+        await github.comment(repo, number, render_fix_comment(run, results, cycle.fix, sha))
+    what = f"updated for /agent fix #{cycle.fix}" if cycle.fix else "updated"
+    ctx.record(
+        "publish",
+        True,
+        f"PR #{number} {what}",
+        attempt=cycle.fix or 0,
+        started=started,
+        ground_truth={"sha": sha, "pr": number},
+    )
+    return Change(run_fields={"pr_number": number}, transitions=[(RunState.PR_OPEN, f"PR #{number} {what}")])
 
 
 HANDLERS: dict[JobKind, Callable[[JobContext], Awaitable[Change]]] = {
@@ -590,6 +716,7 @@ HANDLERS: dict[JobKind, Callable[[JobContext], Awaitable[Change]]] = {
     "test": handle_test,
     "code": handle_code,
     "review": handle_review,
+    "publish": handle_publish,
 }
 
 
@@ -631,6 +758,9 @@ async def process_job(store: RunStore, services: Services, job: Job) -> Run:
             change = Change(transitions=[(RunState.NEEDS_HUMAN, f"budget exceeded: {exc}")])
         else:
             change = Change(transitions=[(RunState.FAILED, f"{type(exc).__name__}: {exc}")])
+    except (PushRejectedError, BranchDivergedError, GitHubError) as exc:
+        # The work is safe on the branch; a person decides what to do with the remote (section 8.2).
+        change = Change(transitions=[(RunState.NEEDS_HUMAN, f"{type(exc).__name__}: {exc}")])
     except (WorkspaceError, RepoConfigError) as exc:
         change = Change(transitions=[(RunState.FAILED, f"{type(exc).__name__}: {exc}")])
     except asyncio.CancelledError:
@@ -647,7 +777,18 @@ async def process_job(store: RunStore, services: Services, job: Job) -> Run:
     if ctx.new_plan is not None:
         change.plan = ctx.new_plan
     change.finish_job = job.id
-    updated = await store.apply(run.id, change)
+    try:
+        updated = await store.apply(run.id, change)
+    except InvalidTransitionError as exc:
+        # Someone moved the run while this job ran (e.g. its PR was merged or closed): keep the stage results,
+        # end the job, and change nothing else.
+        moved = await store.get_run(run.id)
+        reason = f"the run moved to {moved.state.value} while the {job.kind} job ran ({exc})"
+        log.warning(reason)
+        updated = await store.apply(
+            run.id, Change(results=change.results, finish_job=job.id, job_error=reason)
+        )
+        return updated
     log.info("job finished", extra={"state": updated.state.value, "reason": updated.reason})
     if updated.state != run.state or change.transitions:
         services.notify(f"[{run.id}] {updated.state.value}: {updated.reason}")
@@ -657,6 +798,103 @@ async def process_job(store: RunStore, services: Services, job: Job) -> Run:
 # --------------------------------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Cycle:
+    """Where a Coder/Reviewer job is: its round, the cycle's first round, and the `/agent fix` it serves.
+
+    Rounds keep counting across cycles (so stage attempts stay unique); each cycle gets
+    ``1 + max_review_rounds`` rounds. ``since`` is the branch head a fix cycle started from.
+    """
+
+    round: int = 1
+    first_round: int = 1
+    fix: int | None = None
+    since: str | None = None
+
+    @classmethod
+    def of(cls, payload: dict[str, Any]) -> Cycle:
+        round_number = int(payload.get("round", 1))
+        fix = payload.get("fix")
+        since = payload.get("since")
+        return cls(
+            round=round_number,
+            first_round=int(payload.get("first_round", 1)),
+            fix=int(fix) if fix else None,
+            since=str(since) if since else None,
+        )
+
+    def payload(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"round": self.round}
+        if self.first_round != 1:
+            data["first_round"] = self.first_round
+        if self.fix:
+            data["fix"] = self.fix
+        if self.since:
+            data["since"] = self.since
+        return data
+
+    def next_round(self) -> Cycle:
+        return Cycle(round=self.round + 1, first_round=self.first_round, fix=self.fix, since=self.since)
+
+    def with_since(self, sha: str) -> Cycle:
+        return Cycle(round=self.round, first_round=self.first_round, fix=self.fix, since=sha)
+
+
+async def _clone_github_repo(ctx: JobContext) -> tuple[Workspace, RepoConfig]:
+    """Clone a GitHub run's repo with an installation token; read ``.agents/config.yaml`` from the base.
+
+    The default branch is cloned first. If the config names another base branch, the workspace is cloned
+    again from that one, and its config is the one used.
+    """
+    run, settings = ctx.run, ctx.services.settings
+    repo = ctx.github_repo()
+    if repo is None:
+        raise StopRun(RunState.FAILED, f"{run.repo} is not a GitHub repo")
+    source = clone_url(settings.github, repo)
+    base_branch: str | None = None
+    for _ in range(2):
+        workspace = await Workspace.create(
+            source=source,
+            run_id=run.id,
+            title=run.task.title,
+            base_branch=base_branch,
+            workspaces_dir=settings.workspaces_dir,
+            git=settings.git,
+            auth_env=await ctx.git_auth(),
+        )
+        try:
+            config = load_repo_config(workspace.path)
+            cloned = await workspace.cloned_branch()
+        except BaseException:
+            await workspace.remove()
+            raise
+        if config.base_branch == cloned:
+            return workspace, config
+        await workspace.remove()
+        base_branch = config.base_branch
+    raise RepoConfigError(f"{repo}: base branch {base_branch!r} has a config naming another base branch")
+
+
+async def _sync_branch_for_fix(ctx: JobContext) -> str:
+    """Start of an `/agent fix` cycle: make sure the workspace exists and has what a person pushed."""
+    run, settings = ctx.run, ctx.services.settings
+    repo = ctx.github_repo()
+    if repo is None or not (run.workspace and run.branch and run.base_sha):
+        raise StopRun(RunState.FAILED, "/agent fix needs a GitHub run with a pushed branch")
+    auth = await ctx.git_auth()
+    if not (Path(run.workspace) / ".git").is_dir():
+        ctx._workspace = await Workspace.clone_branch(
+            source=clone_url(settings.github, repo),
+            path=Path(run.workspace),
+            run_id=run.id,
+            branch=run.branch,
+            base_sha=run.base_sha,
+            git=settings.git,
+            auth_env=auth,
+        )
+    return await ctx.workspace.sync_with_remote(auth_env=auth)
 
 
 async def _post_code_checks(checks: CheckRunner, tests: TestResult) -> tuple[Verdict, str]:

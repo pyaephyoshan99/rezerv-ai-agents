@@ -6,7 +6,10 @@
 - Commits use ``[agent:<role>] <run-id>: <summary>``.
 - The target repo's git hooks never run (``core.hooksPath`` points at an empty location and commits use
   ``--no-verify``), and user/system git config is ignored, so the host's settings can't leak in.
-- Pushing is not implemented here; it arrives in M5 and is restricted to the run's own ``agent/*`` branch.
+- ``push`` (M5) pushes only the run's own ``agent/<run-id>-…`` branch, to the same name, never forced: a
+  remote branch that moved is a ``PushRejectedError``. ``sync_with_remote`` takes in commits a person pushed
+  to that branch, fast-forward only. Credentials for both arrive as environment variables for that one git
+  command (``auth_env``), never in argv or ``.git/config``.
 
 Git is invoked with a fixed argv through ``create_subprocess_exec`` (no shell). This is separate from the
 agent command allowlist: agents can never run git.
@@ -51,6 +54,18 @@ class InvalidRunIdError(WorkspaceError):
 
 class WorkspaceExistsError(WorkspaceError):
     pass
+
+
+class PushRefusedError(WorkspaceError):
+    """The push would break the rules: not the run's own ``agent/*`` branch, or not checked out."""
+
+
+class PushRejectedError(WorkspaceError):
+    """The remote refused the push, for example because its branch has commits we don't have."""
+
+
+class BranchDivergedError(WorkspaceError):
+    """The remote branch cannot be fast-forwarded into the workspace."""
 
 
 @dataclass(frozen=True)
@@ -107,13 +122,18 @@ _GIT_SAFETY = [
 ]  # fmt: skip
 
 
-async def _git(args: list[str], *, cwd: Path, git: GitSettings) -> str:
+async def _git(
+    args: list[str], *, cwd: Path, git: GitSettings, auth_env: Mapping[str, str] | None = None
+) -> str:
+    env = _git_env(git)
+    if auth_env:
+        env.update(auth_env)
     proc = await asyncio.create_subprocess_exec(
         "git",
         *_GIT_SAFETY,
         *args,
         cwd=cwd,
-        env=_git_env(git),
+        env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -156,13 +176,18 @@ class Workspace:
         source: str,
         run_id: str,
         title: str,
-        base_branch: str,
+        base_branch: str | None,
         workspaces_dir: Path,
         git: GitSettings,
+        auth_env: Mapping[str, str] | None = None,
     ) -> Workspace:
-        """Clone ``source`` (local path or URL) and create the run's branch from ``base_branch``."""
+        """Clone ``source`` (local path or URL) and create the run's branch from ``base_branch``.
+
+        ``base_branch=None`` uses the remote's default branch (a GitHub run reads ``.agents/config.yaml``
+        from it first, then re-creates the workspace if the config names another base branch).
+        """
         validate_run_id(run_id)
-        if source.startswith("-") or base_branch.startswith("-"):
+        if source.startswith("-") or (base_branch or "").startswith("-"):
             raise WorkspaceError("source and base branch must not start with '-'")
         # git clone runs with cwd=workspaces_dir, so every path it gets must be absolute.
         workspaces_dir = workspaces_dir.resolve()
@@ -173,15 +198,51 @@ class Workspace:
         if path.exists():
             raise WorkspaceExistsError(f"workspace already exists: {path}")
 
+        branch_args = ["--branch", base_branch] if base_branch else []
         await _git(
-            ["clone", "--no-hardlinks", "--single-branch", "--branch", base_branch, "--", source, str(path)],
+            ["clone", "--no-hardlinks", "--single-branch", *branch_args, "--", source, str(path)],
             cwd=workspaces_dir,
             git=git,
+            auth_env=auth_env,
         )
         try:
             base_sha = (await _git(["rev-parse", "HEAD"], cwd=path, git=git)).strip()
             branch = branch_name(run_id, title)
             await _git(["checkout", "-q", "-b", branch], cwd=path, git=git)
+            _exclude_build_output(path)
+        except Exception:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
+        return cls(path=path, run_id=run_id, branch=branch, base_sha=base_sha, git=git)
+
+    @classmethod
+    async def clone_branch(
+        cls,
+        *,
+        source: str,
+        path: Path,
+        run_id: str,
+        branch: str,
+        base_sha: str,
+        git: GitSettings,
+        auth_env: Mapping[str, str] | None = None,
+    ) -> Workspace:
+        """Re-create a run's workspace from its pushed branch (when the original checkout is gone)."""
+        _check_own_branch(run_id, branch)
+        if source.startswith("-"):
+            raise WorkspaceError("source must not start with '-'")
+        path = path.resolve()
+        if path.exists():
+            raise WorkspaceExistsError(f"workspace already exists: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        await _git(
+            ["clone", "--no-hardlinks", "--single-branch", "--branch", branch, "--", source, str(path)],
+            cwd=path.parent,
+            git=git,
+            auth_env=auth_env,
+        )
+        try:
+            await _git(["cat-file", "-e", f"{base_sha}^{{commit}}"], cwd=path, git=git)
             _exclude_build_output(path)
         except Exception:
             shutil.rmtree(path, ignore_errors=True)
@@ -235,8 +296,67 @@ class Workspace:
         await self._run("commit", "-q", "--no-verify", "-m", commit_message(role, self.run_id, summary))
         return await self.head_sha()
 
+    async def cloned_branch(self) -> str:
+        """The remote branch this single-branch clone was made from (``main`` for ``origin/main``)."""
+        out = await self._run("for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
+        names = [name for name in out.split() if name and name != "HEAD"]
+        if len(names) != 1:
+            raise WorkspaceError(f"cannot tell which branch was cloned: {names}")
+        return names[0]
+
+    async def is_clean(self) -> bool:
+        return not (await self._run("status", "--porcelain", "--untracked-files=all")).strip()
+
+    async def push(self, *, auth_env: Mapping[str, str] | None = None) -> str:
+        """Push the run's branch to ``origin`` under the same name. Never forced. Returns the pushed SHA."""
+        _check_own_branch(self.run_id, self.branch)
+        if await self.current_branch() != self.branch:
+            raise PushRefusedError(f"{self.branch} is not checked out in {self.path}")
+        ref = f"refs/heads/{self.branch}"
+        try:
+            await _git(
+                ["push", "--porcelain", "--no-verify", "origin", f"{ref}:{ref}"],
+                cwd=self.path,
+                git=self._git_settings,
+                auth_env=auth_env,
+            )
+        except GitError as exc:
+            if "rejected" in exc.output or "non-fast-forward" in exc.output or "fetch first" in exc.output:
+                raise PushRejectedError(
+                    f"the remote refused the push of {self.branch} (it has commits the workspace doesn't)"
+                ) from exc
+            raise
+        return await self.head_sha()
+
+    async def sync_with_remote(self, *, auth_env: Mapping[str, str] | None = None) -> str:
+        """Fast-forward to ``origin``'s copy of the run's branch (commits a person pushed). Returns HEAD."""
+        _check_own_branch(self.run_id, self.branch)
+        if not await self.is_clean():
+            raise WorkspaceError(f"the workspace {self.path} has uncommitted changes")
+        await _git(
+            ["fetch", "--no-tags", "origin", f"refs/heads/{self.branch}"],
+            cwd=self.path,
+            git=self._git_settings,
+            auth_env=auth_env,
+        )
+        try:
+            await self._run("merge", "--ff-only", "--no-edit", "FETCH_HEAD")
+        except GitError as exc:
+            raise BranchDivergedError(
+                f"{self.branch} on the remote cannot be fast-forwarded into the workspace"
+            ) from exc
+        return await self.head_sha()
+
     async def remove(self) -> None:
         await asyncio.to_thread(shutil.rmtree, self.path, True)
+
+
+def _check_own_branch(run_id: str, branch: str) -> None:
+    """Pushes and syncs only ever touch ``agent/<run-id>-<slug>`` (section 14.7)."""
+    prefix = f"{BRANCH_PREFIX}{validate_run_id(run_id)}-"
+    slug = branch[len(prefix) :]
+    if not branch.startswith(prefix) or not slug or slugify(slug) != slug:
+        raise PushRefusedError(f"refusing to push {branch!r}: only the run's own {prefix}… branch is allowed")
 
 
 def next_run_id(*dirs: Path) -> str:

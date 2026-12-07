@@ -13,9 +13,18 @@ from rezerv_agents.runtime.base import Usage
 from rezerv_agents.statemachine import RunState
 
 StageName = Literal[
-    "intake", "baseline", "planning", "testing", "fail_first", "coding", "checks", "reviewing"
+    "intake",
+    "baseline",
+    "planning",
+    "testing",
+    "fail_first",
+    "coding",
+    "checks",
+    "reviewing",
+    "publish",  # push + draft PR / PR update (M5)
+    "fix_request",  # an `/agent fix` from the PR, with its instruction (M5)
 ]
-JobKind = Literal["intake", "plan", "test", "code", "review"]
+JobKind = Literal["intake", "plan", "test", "code", "review", "publish"]
 StageStatus = Literal["ok", "failed"]
 Decision = Literal["approve", "revise", "stop"]
 

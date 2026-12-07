@@ -11,9 +11,9 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -147,6 +147,41 @@ class GatewaySettings(BaseModel):
     prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_PRICES))
 
 
+REPO_FULL_NAME = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"
+
+
+class GitHubSettings(BaseModel):
+    """The GitHub integration (BUILD_SPEC.md section 8.2). Off until ``app_id`` and ``repos`` are set.
+
+    No secrets here: the App's private key and the webhook secret come from the control service's environment
+    (``GITHUB_APP_PRIVATE_KEY_FILE`` or ``GITHUB_APP_PRIVATE_KEY``, and ``GITHUB_WEBHOOK_SECRET``).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_id: str | None = None  # TODO(human): the GitHub App's ID or client ID (section 17, item 5)
+    # Pilot repos as "owner/name". A run whose --repo is one of these goes through GitHub (draft PR).
+    repos: tuple[Annotated[str, StringConstraints(pattern=REPO_FULL_NAME)], ...] = ()
+    # TODO(human): GitHub logins allowed to use `/agent fix` and `/remember` (compared case-insensitively).
+    allowed_users: tuple[str, ...] = ()
+    api_url: str = "https://api.github.com"
+    git_url: str = "https://github.com"  # clone/push base: <git_url>/<owner>/<name>.git
+    # The webhook endpoint (`serve`): POST http://<webhook_host>:<webhook_port>/webhooks/github
+    webhook_host: str = "127.0.0.1"
+    webhook_port: int = Field(default=8788, ge=0, le=65535)
+    timeout_seconds: float = Field(default=30, gt=0)
+
+    @property
+    def enabled(self) -> bool:
+        return self.app_id is not None and bool(self.repos)
+
+    def is_github_repo(self, repo: str) -> bool:
+        return repo in self.repos
+
+    def is_allowed(self, login: str) -> bool:
+        return login.lower() in {user.lower() for user in self.allowed_users}
+
+
 # Local development database from docker/compose.dev.yml: bound to 127.0.0.1, no password (trust auth).
 # Real deployments set REZERV_DATABASE_URL; credentials never live in code or config files.
 DEV_DATABASE_URL = "postgresql+asyncpg://rezerv@127.0.0.1:5433/rezerv_agents"
@@ -173,6 +208,7 @@ class Settings(BaseSettings):
     database_url: str = DEV_DATABASE_URL
     jobs: JobSettings = JobSettings()
     gateway: GatewaySettings = GatewaySettings()
+    github: GitHubSettings = GitHubSettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod
