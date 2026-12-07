@@ -131,6 +131,19 @@ uv run rezerv-agents show R-0001 && uv run rezerv-agents approve R-0001
 
   No model was called; the scratch database was removed afterwards.
 
+### Manual smoke test with the real model: PASSED (2026-12-07, run R-0004)
+- `run` through the database on `var/sample-repo` with `tests/fixtures/tasks/midnight-bug.md`, approved at the
+  prompt. The run ended **DONE** for **$0.2096**: planning $0.0767, testing $0.0356, coding $0.0285,
+  reviewing $0.0689.
+- The event history in `show R-0004` is complete: RECEIVED → … → AWAITING_APPROVAL → APPROVED (by the engineer)
+  → TESTING → CODING → REVIEWING → DONE.
+- Checked by hand:
+  - there are two commits (Tester, Coder) and the working tree is clean;
+  - `dotnet test` gives 6/6 passed;
+  - `dotnet format --verify-no-changes` is clean.
+- The Reviewer made one minor comment: nothing tests that a same-time window (20:00–20:00) is still rejected.
+  See the open question below.
+
 ### Assumptions and decisions (please review)
 - **A plan that touches manual-only paths now ends in `NEEDS_HUMAN`**, not `MANUAL_ONLY` as in M3, because §5
   allows `MANUAL_ONLY` only from `INTAKE`. The plan is saved so the engineer can read it.
@@ -146,6 +159,12 @@ uv run rezerv-agents show R-0001 && uv run rezerv-agents approve R-0001
 ### Open questions
 - Still open from M3: should a Coder round started because **checks failed** count against
   `max_review_rounds`? Today every Coder round counts (at most `1 + max_review_rounds` rounds), as in M3.
+- The fail-first check rejects any new test that already passes before the change. So the Tester can never add
+  **regression guards** for behaviour that must not change (R-0004: same-time windows must still be rejected).
+  Should the Tester be allowed to mark some tests as "guard" tests?
+  - Guard tests would be exempt from fail-first.
+  - They would still have to pass after the change.
+  - At least one test must still fail first.
 
 ---
 
