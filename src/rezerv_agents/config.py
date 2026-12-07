@@ -91,6 +91,62 @@ class JobSettings(BaseModel):
     stale_after_seconds: int = Field(default=3 * 60 * 60, gt=0)
 
 
+class TokenPrices(BaseModel):
+    """USD per million tokens for one pricing tier of one model."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cache_write_5m: float = Field(ge=0)
+    cache_write_1h: float = Field(ge=0)
+    cache_read: float = Field(ge=0)
+
+
+class ModelPrice(TokenPrices):
+    """Prices for one model. Some models charge more for long prompts (``long_prompt_over`` tokens, counting
+    input, cache writes and cache reads); such a request is priced entirely at ``long_prompt``."""
+
+    long_prompt_over: int | None = Field(default=None, gt=0)
+    long_prompt: TokenPrices | None = None
+
+
+# From https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-07): standard prices, global
+# inference, no batch or fast mode. Override in config if prices change.
+DEFAULT_PRICES: dict[str, ModelPrice] = {
+    "claude-opus-5-5": ModelPrice(input=4, output=20, cache_write_5m=5, cache_write_1h=8, cache_read=0.20),
+    "claude-sonnet-5-5": ModelPrice(
+        input=2, output=10, cache_write_5m=2.5, cache_write_1h=4, cache_read=0.10
+    ),
+    "claude-haiku-5-5": ModelPrice(
+        input=0.10,
+        output=0.50,
+        cache_write_5m=0.125,
+        cache_write_1h=0.20,
+        cache_read=0.01,
+        long_prompt_over=100_000,
+        long_prompt=TokenPrices(
+            input=0.50, output=2.50, cache_write_5m=0.625, cache_write_1h=1, cache_read=0.05
+        ),
+    ),
+}
+
+
+class GatewaySettings(BaseModel):
+    """The LLM gateway (BUILD_SPEC.md section 11). The upstream API key is NOT here: it comes from the
+    control service's environment (``ANTHROPIC_API_KEY``) and is never given to workers."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8787, ge=0, le=65535)  # `serve`; interactive commands use a free port
+    upstream_url: str = "https://api.anthropic.com"
+    upstream_timeout_seconds: float = Field(default=600, gt=0)
+    daily_usd: float = Field(default=50, gt=0)  # UTC calendar day, all runs
+    monthly_usd: float = Field(default=500, gt=0)  # UTC calendar month, all runs ("global" in section 10)
+    prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_PRICES))
+
+
 # Local development database from docker/compose.dev.yml: bound to 127.0.0.1, no password (trust auth).
 # Real deployments set REZERV_DATABASE_URL; credentials never live in code or config files.
 DEV_DATABASE_URL = "postgresql+asyncpg://rezerv@127.0.0.1:5433/rezerv_agents"
@@ -116,6 +172,7 @@ class Settings(BaseSettings):
     runs_dir: Path = Path("var/runs")
     database_url: str = DEV_DATABASE_URL
     jobs: JobSettings = JobSettings()
+    gateway: GatewaySettings = GatewaySettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod

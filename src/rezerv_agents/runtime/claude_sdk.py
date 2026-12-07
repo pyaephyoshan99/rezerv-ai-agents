@@ -1,4 +1,4 @@
-"""``AgentRuntime`` backed by the Claude Agent SDK (``claude-agent-sdk``). All SDK-specific code lives here.
+"""One agent attempt with the Claude Agent SDK (``claude-agent-sdk``). All SDK-specific code lives here.
 
 Verified against claude-agent-sdk 0.2.190 (bundled Claude Code CLI 2.1.337). Enforcement, in layers:
 
@@ -13,8 +13,11 @@ Verified against claude-agent-sdk 0.2.190 (bundled Claude Code CLI 2.1.337). Enf
 Structured output uses the SDK's ``output_format`` (JSON schema); the CLI returns it through its built-in
 ``StructuredOutput`` tool, which is the only non-MCP tool the hook lets through.
 
-Before M4 the CLI authenticates with ``ANTHROPIC_API_KEY`` from the environment passed in ``env``. From M4 it
-will get the gateway's base URL and a per-run token instead.
+From M4 this runs only inside an agent worker process (``worker.py``), whose environment holds the LLM
+gateway's address (``ANTHROPIC_BASE_URL``) and a per-job gateway token in place of an API key. The SDK starts
+the CLI with the whole parent environment plus ``env``, which is why the worker, not the control service,
+must be the parent. There is deliberately no in-process ``AgentRuntime`` here: the retry loop runs in the
+service (``runtime/subprocess.py``) and each attempt runs in a worker.
 """
 
 from __future__ import annotations
@@ -45,16 +48,14 @@ from rezerv_agents.config import AgentRole, CommandSettings
 from rezerv_agents.logs import get_logger, redact
 from rezerv_agents.policy import WritePolicy
 from rezerv_agents.runtime.base import (
-    AgentResult,
     AgentRuntimeError,
     BudgetExceededError,
-    OutputValidator,
     RawAttempt,
     RunBudget,
     Usage,
     inline_json_schema,
-    validated_run,
 )
+from rezerv_agents.runtime.protocol import AttemptRequest, PolicySpec
 from rezerv_agents.runtime.tools import TOOL_SPECS, ToolContext, execute_tool
 
 MCP_SERVER_NAME = "rezerv"
@@ -110,10 +111,11 @@ def build_options(
     model: str,
     system_prompt: str,
     workspace: Path,
-    output_schema: type[BaseModel],
+    output_schema: dict[str, Any],
     budget: RunBudget,
     env: Mapping[str, str],
 ) -> ClaudeAgentOptions:
+    """``output_schema`` is a JSON schema with references inlined (``inline_json_schema``)."""
     tools = [_sdk_tool(ctx, name) for name in allowed_tools if name in TOOL_SPECS]
     server = create_sdk_mcp_server(name=MCP_SERVER_NAME, tools=tools)
     return ClaudeAgentOptions(
@@ -128,7 +130,7 @@ def build_options(
         cwd=str(workspace),
         max_turns=budget.max_turns,
         max_budget_usd=budget.max_cost_usd,
-        output_format={"type": "json_schema", "schema": inline_json_schema(output_schema)},
+        output_format={"type": "json_schema", "schema": output_schema},
         hooks={
             "PreToolUse": [
                 HookMatcher(matcher=None, hooks=[make_tool_gate(allowed_tools)], on_failure="block")
@@ -188,94 +190,93 @@ def write_transcript(path: Path, messages: Sequence[Any]) -> Path:
     return path
 
 
-class ClaudeSdkRuntime:
-    def __init__(
-        self,
-        *,
-        command_settings: CommandSettings,
-        transcripts_dir: Path,
-        env: Mapping[str, str],
-        host_env: Mapping[str, str] | None = None,
-    ) -> None:
-        """``env`` is passed to the Claude Code CLI process (credentials / gateway settings).
-
-        ``host_env`` is the environment the command runner filters for agent commands (default: os.environ).
-        """
-        self._command_settings = command_settings
-        self._transcripts_dir = transcripts_dir
-        self._env = dict(env)
-        self._host_env = dict(host_env) if host_env is not None else None
-
-    async def run[T: BaseModel](
-        self,
-        *,
-        role: AgentRole,
-        model: str,
-        system_prompt: str,
-        task_input: str,
-        workspace: Path,
-        allowed_tools: list[str],
-        write_policy: WritePolicy,
-        output_schema: type[T],
-        budget: RunBudget,
-        command_allowlist: Sequence[Sequence[str]] = (),
-        validator: OutputValidator | None = None,
-    ) -> AgentResult[T]:
-        runner = (
-            CommandRunner(
-                workspace=workspace,
-                allowed=command_allowlist,
-                settings=self._command_settings,
-                host_env=self._host_env,
-            )
-            if command_allowlist
-            else None
+async def run_attempt(
+    request: AttemptRequest, *, env: Mapping[str, str], host_env: Mapping[str, str] | None = None
+) -> RawAttempt:
+    """One model attempt: run the agent with the SDK and return its raw (unvalidated) output."""
+    allowlist = [list(prefix) for prefix in request.command_allowlist]
+    runner = (
+        CommandRunner(
+            workspace=request.workspace,
+            allowed=allowlist,
+            settings=request.command_settings,
+            host_env=host_env,
         )
-        log = _log.bind(run_id=workspace.name, agent=role.value)
+        if allowlist
+        else None
+    )
+    log = _log.bind(run_id=request.workspace.name, agent=request.role.value)
+    ctx = ToolContext(
+        policy=request.policy.policy(), runner=runner, allowed_tools=frozenset(request.allowed_tools)
+    )
+    options = build_options(
+        ctx=ctx,
+        allowed_tools=request.allowed_tools,
+        model=request.model,
+        system_prompt=request.system_prompt,
+        workspace=request.workspace,
+        output_schema=request.output_schema,
+        budget=RunBudget(max_turns=request.max_turns, max_cost_usd=request.max_cost_usd),
+        env=env,
+    )
+    started = time.monotonic()
+    messages: list[Any] = []
+    result: ResultMessage | None = None
+    log.info("agent attempt started", extra={"attempt": request.attempt, "model": request.model})
+    try:
+        async for message in query(prompt=request.prompt, options=options):
+            messages.append(message)
+            if isinstance(message, ResultMessage):
+                result = message
+    except ClaudeSDKError as exc:
+        raise AgentRuntimeError(f"Claude Agent SDK error: {exc}") from exc
+    finally:
+        name = f"{request.workspace.name}-{request.role.value}-{request.attempt}-{uuid.uuid4().hex[:8]}"
+        transcript = write_transcript(request.transcripts_dir / f"{name}.jsonl.gz", messages)
+    raw = attempt_from_result(result, transcript)
+    log.info(
+        "agent attempt finished",
+        extra={
+            "attempt": request.attempt,
+            "turns": raw.turns,
+            "cost_usd": raw.cost_usd,
+            "duration_s": round(time.monotonic() - started, 1),
+            "tool_calls": len(ctx.calls),
+            "refusals": len(ctx.refusals),
+        },
+    )
+    return raw
 
-        async def attempt(prompt: str, number: int) -> RawAttempt:
-            ctx = ToolContext(policy=write_policy, runner=runner, allowed_tools=frozenset(allowed_tools))
-            options = build_options(
-                ctx=ctx,
-                allowed_tools=allowed_tools,
-                model=model,
-                system_prompt=system_prompt,
-                workspace=workspace,
-                output_schema=output_schema,
-                budget=budget,
-                env=self._env,
-            )
-            started = time.monotonic()
-            messages: list[Any] = []
-            result: ResultMessage | None = None
-            log.info("agent attempt started", extra={"attempt": number, "model": model})
-            try:
-                async for message in query(prompt=prompt, options=options):
-                    messages.append(message)
-                    if isinstance(message, ResultMessage):
-                        result = message
-            except ClaudeSDKError as exc:
-                raise AgentRuntimeError(f"Claude Agent SDK error: {exc}") from exc
-            finally:
-                transcript = write_transcript(
-                    self._transcripts_dir
-                    / f"{workspace.name}-{role.value}-{number}-{uuid.uuid4().hex[:8]}.jsonl.gz",
-                    messages,
-                )
-            raw = attempt_from_result(result, transcript)
-            log.info(
-                "agent attempt finished",
-                extra={
-                    "attempt": number,
-                    "turns": raw.turns,
-                    "cost_usd": raw.cost_usd,
-                    "duration_s": round(time.monotonic() - started, 1),
-                    "tool_calls": len(ctx.calls),
-                    "refusals": len(ctx.refusals),
-                },
-            )
-            return raw
 
-        return await validated_run(
-            attempt, task_input=task_input, output_schema=output_schema, validator=validator
-        )
+def attempt_request(
+    *,
+    role: AgentRole,
+    model: str,
+    system_prompt: str,
+    prompt: str,
+    attempt: int,
+    workspace: Path,
+    allowed_tools: list[str],
+    write_policy: WritePolicy,
+    output_schema: type[BaseModel],
+    budget: RunBudget,
+    command_allowlist: Sequence[Sequence[str]],
+    command_settings: CommandSettings,
+    transcripts_dir: Path,
+) -> AttemptRequest:
+    return AttemptRequest(
+        role=role,
+        model=model,
+        system_prompt=system_prompt,
+        prompt=prompt,
+        attempt=attempt,
+        workspace=workspace,
+        allowed_tools=list(allowed_tools),
+        policy=PolicySpec.of(write_policy),
+        output_schema=inline_json_schema(output_schema),
+        max_turns=budget.max_turns,
+        max_cost_usd=budget.max_cost_usd,
+        command_allowlist=[list(prefix) for prefix in command_allowlist],
+        command_settings=command_settings,
+        transcripts_dir=transcripts_dir.resolve(),
+    )

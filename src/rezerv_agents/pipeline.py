@@ -54,6 +54,7 @@ from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, load_repo_config
 from rezerv_agents.domain.results import CodeResult, Review, ReviewIssue, TestResult
 from rezerv_agents.domain.run import Job, JobKind, Run, StageName, StageResult
+from rezerv_agents.gateway.store import GatewayStore
 from rezerv_agents.logs import get_logger
 from rezerv_agents.policy import build_write_policy
 from rezerv_agents.runtime.base import (
@@ -65,6 +66,7 @@ from rezerv_agents.runtime.base import (
     Usage,
     agent_budget,
 )
+from rezerv_agents.runtime.subprocess import GatewayCredentials, SubprocessRuntime
 from rezerv_agents.statemachine import RunState
 from rezerv_agents.workspace import Workspace, WorkspaceError
 
@@ -75,6 +77,14 @@ _log = get_logger(__name__)
 
 Notifier = Callable[[str], None]
 ChecksFactory = Callable[[Path, RepoConfig, Settings], CheckRunner]
+
+JOB_STAGE: dict[JobKind, StageName] = {
+    "intake": "intake",
+    "plan": "planning",
+    "test": "testing",
+    "code": "coding",
+    "review": "reviewing",
+}
 
 EXPECTED_STATE: dict[JobKind, RunState] = {
     "intake": RunState.RECEIVED,
@@ -89,14 +99,27 @@ def _ignore(_: str) -> None:
     return None
 
 
+@dataclass(frozen=True)
+class GatewayAccess:
+    """The LLM gateway as stage jobs see it: where it listens, and its token store."""
+
+    base_url: str
+    store: GatewayStore
+
+
 @dataclass
 class Services:
-    """What stage jobs need besides the store. Passed explicitly (no global state)."""
+    """What stage jobs need besides the store. Passed explicitly (no global state).
+
+    With a ``SubprocessRuntime`` (real agents) a ``gateway`` is required: each job gets its own gateway token,
+    revoked when the job ends. Other runtimes (``FakeRuntime`` in tests) are used as they are.
+    """
 
     settings: Settings
-    runtime: AgentRuntime
+    runtime: AgentRuntime | SubprocessRuntime
     checks_factory: ChecksFactory
     notify: Notifier = _ignore
+    gateway: GatewayAccess | None = None
 
 
 class StopRun(Exception):  # noqa: N818 - control flow, not an error
@@ -115,8 +138,47 @@ class JobContext:
     spent_before: float
     results: list[NewStageResult] = field(default_factory=list)
     new_plan: Plan | None = None
+    token: str | None = None
     _workspace: Workspace | None = None
     _repo_config: RepoConfig | None = None
+    _runtime: AgentRuntime | None = None
+
+    # ------------------------------------------------------------------ agents
+
+    async def agent_runtime(self) -> AgentRuntime:
+        """The runtime for this job's agents. Real agents get a gateway token for this job only."""
+        if self._runtime is not None:
+            return self._runtime
+        runtime, gateway = self.services.runtime, self.services.gateway
+        if not isinstance(runtime, SubprocessRuntime):
+            self._runtime = runtime
+            return runtime
+        if gateway is None:
+            raise AgentRuntimeError("agents run only through the LLM gateway, and no gateway is running")
+        token = await gateway.store.issue(
+            run_id=self.run.id,
+            job_id=self.job.id,
+            stage=JOB_STAGE[self.job.kind],
+            run_limit_usd=self.repo_config.budget.max_cost_usd_per_run,
+        )
+        self.token = token
+        bound = runtime.bind(
+            GatewayCredentials(base_url=gateway.base_url, token=token), lambda: gateway.store.totals(token)
+        )
+        self._runtime = bound
+        return bound
+
+    async def gateway_refusal(self) -> str | None:
+        """Why the gateway refused this job's calls (budget, kill switch), if it did."""
+        gateway = self.services.gateway
+        if gateway is None or self.token is None:
+            return None
+        return await gateway.store.refusal(self.token)
+
+    async def revoke_token(self) -> None:
+        gateway = self.services.gateway
+        if gateway is not None and self.token is not None:
+            await gateway.store.revoke(self.token)
 
     # ------------------------------------------------------------------ workspace and config
 
@@ -270,7 +332,7 @@ async def handle_plan(ctx: JobContext) -> Change:
     previous = versions[-1] if versions else None
     started = time.monotonic()
     result = await run_planner(
-        runtime=ctx.services.runtime,
+        runtime=await ctx.agent_runtime(),
         settings=ctx.services.settings,
         workspace=ctx.workspace.path,
         repo_config=ctx.repo_config,
@@ -304,7 +366,7 @@ async def handle_test(ctx: JobContext) -> Change:
     for attempt in range(1, MAX_TESTER_ATTEMPTS + 1):
         started = time.monotonic()
         result = await run_tester(
-            runtime=ctx.services.runtime,
+            runtime=await ctx.agent_runtime(),
             settings=ctx.services.settings,
             workspace=workspace.path,
             repo_config=repo_config,
@@ -406,7 +468,7 @@ async def handle_code(ctx: JobContext) -> Change:
 
     started = time.monotonic()
     result = await run_coder(
-        runtime=ctx.services.runtime,
+        runtime=await ctx.agent_runtime(),
         settings=ctx.services.settings,
         workspace=workspace.path,
         repo_config=repo_config,
@@ -483,7 +545,7 @@ async def handle_review(ctx: JobContext) -> Change:
     check_results = str((checks.ground_truth or {}).get("check_results", "")) if checks else ""
     started = time.monotonic()
     result = await run_reviewer(
-        runtime=ctx.services.runtime,
+        runtime=await ctx.agent_runtime(),
         settings=ctx.services.settings,
         workspace=workspace.path,
         repo_config=repo_config,
@@ -545,6 +607,14 @@ async def process_job(store: RunStore, services: Services, job: Job) -> Run:
         log.warning(reason)
         return await store.apply(run.id, Change(finish_job=job.id, job_error=reason))
 
+    if (await store.kill_switch()).on:
+        reason = "kill switch is on: the stage was not started"
+        log.warning(reason)
+        change = Change(transitions=[(RunState.NEEDS_HUMAN, reason)], finish_job=job.id, job_error=reason)
+        updated = await store.apply(run.id, change)
+        services.notify(f"[{run.id}] {updated.state.value}: {updated.reason}")
+        return updated
+
     ctx = JobContext(
         run=run, job=job, store=store, services=services, spent_before=await store.spent_usd(run.id)
     )
@@ -553,11 +623,18 @@ async def process_job(store: RunStore, services: Services, job: Job) -> Run:
         change = await HANDLERS[job.kind](ctx)
     except StopRun as stop:
         change = Change(transitions=[(stop.to, stop.reason)])
-    except BudgetExceededError as exc:
-        change = Change(transitions=[(RunState.NEEDS_HUMAN, f"budget exceeded: {exc}")])
-    except (AgentRuntimeError, WorkspaceError, RepoConfigError) as exc:
+    except AgentRuntimeError as exc:
+        refusal = await ctx.gateway_refusal()
+        if refusal is not None:  # the gateway stopped it: budget or kill switch (section 11)
+            change = Change(transitions=[(RunState.NEEDS_HUMAN, refusal)])
+        elif isinstance(exc, BudgetExceededError):
+            change = Change(transitions=[(RunState.NEEDS_HUMAN, f"budget exceeded: {exc}")])
+        else:
+            change = Change(transitions=[(RunState.FAILED, f"{type(exc).__name__}: {exc}")])
+    except (WorkspaceError, RepoConfigError) as exc:
         change = Change(transitions=[(RunState.FAILED, f"{type(exc).__name__}: {exc}")])
     except asyncio.CancelledError:
+        await asyncio.shield(ctx.revoke_token())
         await asyncio.shield(
             store.interrupt(job.id, run.id, job.kind, "stopped by the operator", results=ctx.results)
         )
@@ -565,6 +642,7 @@ async def process_job(store: RunStore, services: Services, job: Job) -> Run:
     except Exception as exc:  # a bug: record it on the run, keep the traceback in the log
         log.exception("job crashed", extra={"job_id": job.id})
         change = Change(transitions=[(RunState.FAILED, f"internal error: {type(exc).__name__}: {exc}")])
+    await ctx.revoke_token()
     change.results = ctx.results + change.results
     if ctx.new_plan is not None:
         change.plan = ctx.new_plan

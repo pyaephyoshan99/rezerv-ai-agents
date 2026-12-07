@@ -146,7 +146,10 @@ async def db(pg_url: str) -> object:
     engine = make_engine(pg_url)
     async with engine.begin() as conn:
         await conn.execute(
-            text("TRUNCATE jobs, plans, stage_results, run_events, settings, runs RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE llm_calls, run_tokens, jobs, plans, stage_results, run_events, settings, runs "
+                "RESTART IDENTITY CASCADE"
+            )
         )
     yield engine
     await engine.dispose()

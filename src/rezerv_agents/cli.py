@@ -6,7 +6,8 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -14,22 +15,23 @@ from typing import Annotated, Literal
 import typer
 
 from rezerv_agents import __version__
-from rezerv_agents.agents.planner import render_plan_markdown, run_planner
+from rezerv_agents.agents.planner import render_plan_markdown
 from rezerv_agents.checks import CheckRunner, RepoCheckRunner
 from rezerv_agents.config import ConfigFileError, Settings, load_settings
 from rezerv_agents.db.engine import make_engine
-from rezerv_agents.db.store import RunNotFoundError, RunStore, StoreError
+from rezerv_agents.db.store import KillSwitch, RunNotFoundError, RunStore, StoreError
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, config_path, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.domain.task import Task, TaskType, task_from_markdown
 from rezerv_agents.jobs import Approval, JobRunner
 from rezerv_agents.logs import configure_logging
-from rezerv_agents.pipeline import Services
-from rezerv_agents.reporting import exit_code, render_history, render_summary, run_record, usage_line
-from rezerv_agents.runtime.base import AgentRuntime, AgentRuntimeError
+from rezerv_agents.pipeline import GatewayAccess, Services
+from rezerv_agents.reporting import exit_code, render_history, render_llm_calls, render_summary, run_record
+from rezerv_agents.runtime.base import AgentRuntime
+from rezerv_agents.runtime.subprocess import SubprocessRuntime
 from rezerv_agents.statemachine import TERMINAL, InvalidTransitionError, RunState
-from rezerv_agents.workspace import Workspace, WorkspaceError, next_run_id
+from rezerv_agents.workspace import next_run_id
 
 app = typer.Typer(
     name="rezerv-agents",
@@ -43,20 +45,26 @@ class MissingCredentialsError(Exception):
     pass
 
 
-def default_runtime_factory(settings: Settings) -> AgentRuntime:
-    """Real model runtime. Before the M4 gateway, the key comes from ANTHROPIC_API_KEY (BUILD_SPEC.md §4)."""
+AnyRuntime = AgentRuntime | SubprocessRuntime
+
+
+def default_runtime_factory(settings: Settings) -> AnyRuntime:
+    """Real agents: each model attempt runs in a worker process that reaches Claude only via the gateway."""
+    return SubprocessRuntime(settings=settings)
+
+
+def upstream_api_key() -> str:
+    """The Claude API key, for the gateway only (section 11). Never passed to agents or workers.
+
+    Until the secret store is set up (open item 3) it comes from this process's ANTHROPIC_API_KEY.
+    """
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise MissingCredentialsError(
-            "ANTHROPIC_API_KEY is not set. Export the company API key in this shell to run agents."
+            "ANTHROPIC_API_KEY is not set. Export the company API key in this shell to run agents "
+            "(only the gateway in this process uses it; agents never see it)."
         )
-    from rezerv_agents.runtime.claude_sdk import ClaudeSdkRuntime  # imported lazily: heavy SDK
-
-    return ClaudeSdkRuntime(
-        command_settings=settings.commands,
-        transcripts_dir=settings.transcripts_dir,
-        env={"ANTHROPIC_API_KEY": key},
-    )
+    return key
 
 
 def default_checks_factory(workspace: Path, repo_config: RepoConfig, settings: Settings) -> CheckRunner:
@@ -66,7 +74,7 @@ def default_checks_factory(workspace: Path, repo_config: RepoConfig, settings: S
 @dataclass
 class AppContext:
     settings: Settings
-    runtime_factory: Callable[[Settings], AgentRuntime] = default_runtime_factory
+    runtime_factory: Callable[[Settings], AnyRuntime] = default_runtime_factory
     checks_factory: Callable[[Path, RepoConfig, Settings], CheckRunner] = default_checks_factory
 
 
@@ -152,62 +160,44 @@ def plan(
     task_type: TaskTypeOption = "feature",
     title: TitleOption = None,
 ) -> None:
-    """Run the Planner on a task and print the plan as Markdown (JSON is saved under var/runs/)."""
+    """Submit a task and run it up to its plan: intake, baseline, Planner. Prints the plan.
+
+    The run then waits for `approve` / `revise` / `stop`; `resume` (or `serve`) carries on after approval.
+    """
     app_ctx: AppContext = ctx.obj
     settings = app_ctx.settings
     try:
-        repo_config = load_repo_config(repo)
+        load_repo_config(repo)
         task = _load_task(task_file, task_type, title)
-        runtime = app_ctx.runtime_factory(settings)
-        run_id = next_run_id(settings.workspaces_dir, settings.runs_dir)
-        workspace = asyncio.run(
-            Workspace.create(
-                source=str(repo),
-                run_id=run_id,
-                title=task.title,
-                base_branch=repo_config.base_branch,
-                workspaces_dir=settings.workspaces_dir,
-                git=settings.git,
-            )
-        )
-        result = asyncio.run(
-            run_planner(
-                runtime=runtime,
-                settings=settings,
-                workspace=workspace.path,
-                repo_config=repo_config,
-                task=task,
-            )
-        )
-    except (RepoConfigError, WorkspaceError, MissingCredentialsError, AgentRuntimeError) as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        agents = _agents(app_ctx)
 
-    markdown = render_plan_markdown(result.output, title=task.title)
-    out_dir = settings.runs_dir / run_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-    record = {
-        "run_id": run_id,
-        "task": task.model_dump(),
-        "workspace": str(workspace.path),
-        "branch": workspace.branch,
-        "base_sha": workspace.base_sha,
-        "model": settings.models.planner,
-        "plan": result.output.model_dump(),
-        "usage": result.usage.model_dump(),
-        "cost_usd": result.cost_usd,
-        "turns": result.turns,
-        "attempts": result.attempts,
-        "transcripts": [str(p) for p in result.transcript_paths],
-    }
-    (out_dir / "plan.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    (out_dir / "plan.md").write_text(markdown, encoding="utf-8")
+        async def main(store: RunStore) -> tuple[Run, str]:
+            created = await _submit(store, settings, repo, task)
+            _notify(f"[{created.id}] submitted: {task.title}")
+            async with _agent_services(app_ctx, agents, store, port=0) as services:
+                final = await JobRunner(store, services).run_until_idle(created.id)
+            if final.state != RunState.AWAITING_APPROVAL:
+                return final, await _finish(store, settings, final)
+            latest = (await store.plans(final.id))[-1]
+            return final, "\n\n".join(
+                [
+                    render_plan_markdown(latest.plan, title=final.task.title),
+                    render_summary(final, await store.stage_results(final.id)).strip(),
+                    _decide_hint(final.id),
+                ]
+            )
 
-    typer.echo(markdown)
-    typer.echo(
-        f"[{run_id}] plan saved to {out_dir / 'plan.json'} | cost ${result.cost_usd:.4f} | "
-        f"{result.turns} turns | {result.attempts} attempt(s) | {usage_line(result.usage)}",
-        err=True,
+        final, output = asyncio.run(_with_store(settings, main))
+    except (RepoConfigError, MissingCredentialsError, DatabaseUnavailableError) as exc:
+        raise _fail(exc) from exc
+    typer.echo(output)
+    raise typer.Exit(code=0 if final.state == RunState.AWAITING_APPROVAL else exit_code(final.state))
+
+
+def _decide_hint(run_id: str) -> str:
+    return (
+        f"Decide with: rezerv-agents approve {run_id} | revise {run_id} --feedback '...' | stop {run_id}"
+        f" (then `rezerv-agents resume {run_id}`, or let `serve` continue it)"
     )
 
 
@@ -311,10 +301,51 @@ async def _terminal_approver(plan: Plan, markdown: str) -> Approval:
     return Approval(action="stop")
 
 
-def _services(app_ctx: AppContext, runtime: AgentRuntime) -> Services:
-    return Services(
-        settings=app_ctx.settings, runtime=runtime, checks_factory=app_ctx.checks_factory, notify=_notify
-    )
+@dataclass(frozen=True)
+class Agents:
+    runtime: AnyRuntime
+    api_key: str | None  # set for real agents: the gateway needs it
+
+
+def _agents(app_ctx: AppContext) -> Agents:
+    """The agent runtime, and the upstream key when real agents need the gateway. Fails before any work."""
+    runtime = app_ctx.runtime_factory(app_ctx.settings)
+    if isinstance(runtime, SubprocessRuntime):
+        return Agents(runtime=runtime, api_key=upstream_api_key())
+    return Agents(runtime=runtime, api_key=None)
+
+
+@asynccontextmanager
+async def _agent_services(
+    app_ctx: AppContext, agents: Agents, store: RunStore, *, port: int
+) -> AsyncIterator[Services]:
+    """Services for stage jobs. For real agents, also runs the LLM gateway on localhost for the duration."""
+    settings = app_ctx.settings
+    if agents.api_key is None:
+        yield Services(
+            settings=settings, runtime=agents.runtime, checks_factory=app_ctx.checks_factory, notify=_notify
+        )
+        return
+    import httpx
+
+    from rezerv_agents.gateway.app import create_gateway_app
+    from rezerv_agents.gateway.server import GatewayServer
+    from rezerv_agents.gateway.store import GatewayStore
+
+    gateway_store = GatewayStore(store.engine)
+    timeout = httpx.Timeout(settings.gateway.upstream_timeout_seconds, connect=30)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        gateway_app = create_gateway_app(
+            store=gateway_store, runs=store, settings=settings.gateway, api_key=agents.api_key, client=client
+        )
+        async with GatewayServer(gateway_app, host=settings.gateway.host, port=port) as base_url:
+            yield Services(
+                settings=settings,
+                runtime=agents.runtime,
+                checks_factory=app_ctx.checks_factory,
+                notify=_notify,
+                gateway=GatewayAccess(base_url=base_url, store=gateway_store),
+            )
 
 
 async def _finish(store: RunStore, settings: Settings, run: Run) -> str:
@@ -380,7 +411,7 @@ def serve(ctx: typer.Context) -> None:
 
     app_ctx: AppContext = ctx.obj
     try:
-        runtime = app_ctx.runtime_factory(app_ctx.settings)
+        agents = _agents(app_ctx)
     except MissingCredentialsError as exc:
         raise _fail(exc) from exc
 
@@ -398,12 +429,17 @@ def serve(ctx: typer.Context) -> None:
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, on_signal)
-        runner = JobRunner(store, _services(app_ctx, runtime))
-        _notify(f"serving jobs from {_db_location(app_ctx.settings.database_url)} as {runner.worker_id}")
-        try:
-            await runner.serve(stop)
-        except asyncio.CancelledError:
-            _notify("interrupted")
+        async with _agent_services(app_ctx, agents, store, port=app_ctx.settings.gateway.port) as services:
+            runner = JobRunner(store, services)
+            where = f", gateway at {services.gateway.base_url}" if services.gateway else ""
+            _notify(
+                f"serving jobs from {_db_location(app_ctx.settings.database_url)} "
+                f"as {runner.worker_id}{where}"
+            )
+            try:
+                await runner.serve(stop)
+            except asyncio.CancelledError:
+                _notify("interrupted")
 
     try:
         asyncio.run(_with_store(app_ctx.settings, main))
@@ -429,15 +465,15 @@ def run(
     try:
         load_repo_config(repo)
         task = _load_task(task_file, task_type, title)
-        runtime = app_ctx.runtime_factory(settings)
+        agents = _agents(app_ctx)
 
         async def main(store: RunStore) -> tuple[Run, str]:
             nonlocal run_id
             created = await _submit(store, settings, repo, task)
             run_id = created.id
             _notify(f"[{created.id}] submitted: {task.title}")
-            runner = JobRunner(store, _services(app_ctx, runtime))
-            final = await runner.drive(created.id, _terminal_approver, actor=_actor())
+            async with _agent_services(app_ctx, agents, store, port=0) as services:
+                final = await JobRunner(store, services).drive(created.id, _terminal_approver, actor=_actor())
             return final, await _finish(store, settings, final)
 
         final, summary = asyncio.run(_with_store(settings, main))
@@ -458,15 +494,15 @@ def resume(ctx: typer.Context, run_id: RunIdArgument) -> None:
     app_ctx: AppContext = ctx.obj
     settings = app_ctx.settings
     try:
-        runtime = app_ctx.runtime_factory(settings)
+        agents = _agents(app_ctx)
 
         async def main(store: RunStore) -> tuple[Run, str]:
             run = await store.get_run(run_id)
             if run.state in TERMINAL:
                 return run, await _finish(store, settings, run)
             _notify(f"[{run.id}] resuming in {run.state.value}")
-            runner = JobRunner(store, _services(app_ctx, runtime))
-            final = await runner.drive(run.id, _terminal_approver, actor=_actor())
+            async with _agent_services(app_ctx, agents, store, port=0) as services:
+                final = await JobRunner(store, services).drive(run.id, _terminal_approver, actor=_actor())
             return final, await _finish(store, settings, final)
 
         final, summary = asyncio.run(_with_store(settings, main))
@@ -513,13 +549,15 @@ def show(ctx: typer.Context, run_id: RunIdArgument) -> None:
             render_summary(run, results).lstrip("\n"),
             render_history(await store.events(run_id), results),
         ]
+        from rezerv_agents.gateway.store import GatewayStore
+
+        calls = await GatewayStore(store.engine).calls(run_id)
+        if calls:
+            parts.append(render_llm_calls(calls))
         if run.state == RunState.AWAITING_APPROVAL:
             latest = (await store.plans(run_id))[-1]
             parts.append(render_plan_markdown(latest.plan, title=run.task.title))
-            parts.append(
-                f"Decide with: rezerv-agents approve {run_id} | "
-                f"revise {run_id} --feedback '...' | stop {run_id}"
-            )
+            parts.append(_decide_hint(run_id))
         return "\n\n".join(parts)
 
     try:
@@ -561,6 +599,34 @@ def revise(
 def stop(ctx: typer.Context, run_id: RunIdArgument) -> None:
     """Stop a run waiting for plan approval (CANCELLED)."""
     _decide(ctx, run_id, "stop")
+
+
+@app.command("kill-switch")
+def kill_switch(
+    ctx: typer.Context,
+    action: Annotated[Literal["on", "off", "status"], typer.Argument(help="on, off or status.")] = "status",
+) -> None:
+    """Stop every model call now (on), allow them again (off), or show the state.
+
+    While on, the gateway refuses all calls and no stage starts: runs that are working move to NEEDS_HUMAN.
+    Runs waiting for approval keep waiting.
+    """
+    settings: Settings = ctx.obj.settings
+
+    async def main(store: RunStore) -> KillSwitch:
+        if action == "status":
+            return await store.kill_switch()
+        return await store.set_kill_switch(action == "on", actor=_actor())
+
+    try:
+        state = asyncio.run(_with_store(settings, main))
+    except DatabaseUnavailableError as exc:
+        raise _fail(exc) from exc
+    label = "ON: all model calls are refused" if state.on else "off"
+    who = (
+        f" (set by {state.changed_by} at {state.changed_at:%Y-%m-%d %H:%M:%S %Z})" if state.changed_at else ""
+    )
+    typer.echo(f"kill switch {label}{who}")
 
 
 def main() -> None:

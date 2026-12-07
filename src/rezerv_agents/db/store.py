@@ -18,11 +18,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy import func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from rezerv_agents.db.engine import make_sessionmaker
-from rezerv_agents.db.models import JobRow, PlanRow, RunEventRow, RunRow, StageResultRow
+from rezerv_agents.db.models import JobRow, PlanRow, RunEventRow, RunRow, SettingRow, StageResultRow
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.run import (
     Decision,
@@ -41,8 +43,17 @@ from rezerv_agents.runtime.base import Usage
 from rezerv_agents.statemachine import RunState, check_transition
 
 SYSTEM = "system"
+KILL_SWITCH_KEY = "kill_switch"
 _RUN_ID_LOCK = 7_340_001  # pg_advisory_xact_lock key for allocating run numbers
 _log = get_logger(__name__)
+
+
+class KillSwitch(BaseModel):
+    """``settings.kill_switch``: when on, the gateway refuses every model call and no stage starts."""
+
+    on: bool
+    changed_by: str | None = None
+    changed_at: datetime | None = None
 
 
 class StoreError(Exception):
@@ -137,6 +148,7 @@ def _job(row: JobRow) -> Job:
 
 class RunStore:
     def __init__(self, engine: AsyncEngine) -> None:
+        self.engine = engine
         self._sessions = make_sessionmaker(engine)
 
     # ------------------------------------------------------------------ runs
@@ -221,6 +233,29 @@ class RunStore:
                 query = query.where(StageResultRow.stage == stage)
             rows = (await session.execute(query.order_by(StageResultRow.id))).scalars()
             return [_stage_result(r) for r in rows]
+
+    # ------------------------------------------------------------------ kill switch (settings.kill_switch)
+
+    async def kill_switch(self) -> KillSwitch:
+        async with self._sessions() as session:
+            row = await session.get(SettingRow, KILL_SWITCH_KEY)
+            if row is None:
+                return KillSwitch(on=False)
+            return KillSwitch.model_validate(row.value)
+
+    async def set_kill_switch(self, on: bool, *, actor: str) -> KillSwitch:
+        state = KillSwitch(on=on, changed_by=actor, changed_at=datetime.now(UTC))
+        value = state.model_dump(mode="json")
+        async with self._sessions() as session, session.begin():
+            await session.execute(
+                pg_insert(SettingRow)
+                .values(key=KILL_SWITCH_KEY, value=value)
+                .on_conflict_do_update(
+                    index_elements=[SettingRow.key], set_={"value": value, "updated_at": func.now()}
+                )
+            )
+        _log.warning("kill switch changed", extra={"on": on, "actor": actor})
+        return state
 
     async def spent_usd(self, run_id: str) -> float:
         async with self._sessions() as session:
