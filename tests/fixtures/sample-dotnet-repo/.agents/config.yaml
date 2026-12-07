@@ -1,0 +1,22 @@
+base_branch: main
+build: [["dotnet", "build", "--nologo"]]
+test: [["dotnet", "test", "--nologo"]]
+static_checks: [["dotnet", "format", "--verify-no-changes"]]
+commands:
+  allowed:
+    - ["dotnet", "build"]
+    - ["dotnet", "test"]
+    - ["dotnet", "format", "--verify-no-changes"]
+paths:
+  tester_can_write: ["tests/**", "**/*.Tests/**"]
+  coder_cannot_write: ["tests/**", "**/*.Tests/**"]
+  blocked: []
+risk:
+  manual_only: ["src/Payments/**", "src/Auth/**", "**/Migrations/**"]
+  max_files_changed: 15
+budget:
+  max_cost_usd_per_run: 8
+  max_review_rounds: 3
+  max_turns_per_agent: 40
+areas:
+  reservations: ["src/Rezerv.Sample/Reservations/**", "tests/Rezerv.Sample.Tests/Reservations/**"]

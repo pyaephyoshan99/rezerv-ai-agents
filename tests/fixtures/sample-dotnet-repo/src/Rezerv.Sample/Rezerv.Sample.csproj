@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Rezerv.Sample</RootNamespace>
+  </PropertyGroup>
+</Project>

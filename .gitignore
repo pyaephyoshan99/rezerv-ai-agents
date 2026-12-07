@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# .NET build output (fixture repo)
+bin/
+obj/
+TestResults/
+
+# Local runtime data (transcripts, workspaces)
+var/
+
+# Secrets: never commit
+.env
+.env.*
+*.pem
+*.key
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
