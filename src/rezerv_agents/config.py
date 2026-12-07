@@ -72,6 +72,15 @@ class CommandSettings(BaseModel):
     )
 
 
+class GitSettings(BaseModel):
+    """Identity used for agent commits in run workspaces."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    author_name: str = Field(default="rezerv-agents", min_length=1)
+    author_email: str = Field(default="rezerv-agents@localhost", min_length=3)
+
+
 class Settings(BaseSettings):
     """Top-level settings for the control service and CLI."""
 
@@ -86,7 +95,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     models: ModelSettings = ModelSettings()
     commands: CommandSettings = CommandSettings()
+    git: GitSettings = GitSettings()
     transcripts_dir: Path = Path("var/transcripts")
+    workspaces_dir: Path = Path("var/workspaces")
 
     @classmethod
     def settings_customise_sources(

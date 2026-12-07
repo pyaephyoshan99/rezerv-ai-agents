@@ -1,0 +1,4 @@
+  Determining projects to restore...
+  Restored /work/repo/src/Rezerv.Sample/Rezerv.Sample.csproj (in 24 ms).
+  Restored /work/repo/tests/Rezerv.Sample.Tests/Rezerv.Sample.Tests.csproj (in 81 ms).
+/work/repo/src/Rezerv.Sample/Broken.cs(1,49): error CS0029: Cannot implicitly convert type 'string' to 'int' [/work/repo/src/Rezerv.Sample/Rezerv.Sample.csproj]

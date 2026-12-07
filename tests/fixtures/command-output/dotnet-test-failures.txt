@@ -1,0 +1,29 @@
+  Determining projects to restore...
+  Restored /work/repo/src/Rezerv.Sample/Rezerv.Sample.csproj (in 27 ms).
+  Restored /work/repo/tests/Rezerv.Sample.Tests/Rezerv.Sample.Tests.csproj (in 113 ms).
+  Rezerv.Sample -> /work/repo/src/Rezerv.Sample/bin/Debug/net8.0/Rezerv.Sample.dll
+  Rezerv.Sample.Tests -> /work/repo/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll
+Test run for /work/repo/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll (.NETCoreApp,Version=v8.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.06]     Rezerv.Sample.Tests.Reservations.MidnightTests.Booking_crossing_midnight_is_accepted [FAIL]
+[xUnit.net 00:00:00.06]     Rezerv.Sample.Tests.Reservations.MidnightTests.Duration_of_two_hour_booking_is_two_hours [FAIL]
+  Failed Rezerv.Sample.Tests.Reservations.MidnightTests.Booking_crossing_midnight_is_accepted [2 ms]
+  Error Message:
+   System.ArgumentException : End must be after start. (Parameter 'end')
+  Stack Trace:
+     at Rezerv.Sample.Reservations.ReservationWindow..ctor(DateTime start, DateTime end) in /work/repo/src/Rezerv.Sample/Reservations/ReservationWindow.cs:line 12
+   at Rezerv.Sample.Reservations.ReservationWindow.FromLocalTimes(DateOnly date, TimeOnly start, TimeOnly end) in /work/repo/src/Rezerv.Sample/Reservations/ReservationWindow.cs:line 30
+   at Rezerv.Sample.Tests.Reservations.MidnightTests.Booking_crossing_midnight_is_accepted() in /work/repo/tests/Rezerv.Sample.Tests/Reservations/MidnightTests.cs:line 10
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Failed Rezerv.Sample.Tests.Reservations.MidnightTests.Duration_of_two_hour_booking_is_two_hours [1 ms]
+  Error Message:
+   Assert.Equal() Failure: Values differ
+Expected: 02:00:00
+Actual:   01:00:00
+  Stack Trace:
+     at Rezerv.Sample.Tests.Reservations.MidnightTests.Duration_of_two_hour_booking_is_two_hours() in /work/repo/tests/Rezerv.Sample.Tests/Reservations/MidnightTests.cs:line 18
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+Failed!  - Failed:     2, Passed:     4, Skipped:     0, Total:     6, Duration: 4 ms - Rezerv.Sample.Tests.dll (net8.0)
