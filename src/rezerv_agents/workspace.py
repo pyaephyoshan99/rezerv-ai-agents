@@ -152,6 +152,10 @@ class Workspace:
         validate_run_id(run_id)
         if source.startswith("-") or base_branch.startswith("-"):
             raise WorkspaceError("source and base branch must not start with '-'")
+        # git clone runs with cwd=workspaces_dir, so every path it gets must be absolute.
+        workspaces_dir = workspaces_dir.resolve()
+        if Path(source).exists():  # local path (URLs are passed through unchanged)
+            source = str(Path(source).resolve())
         workspaces_dir.mkdir(parents=True, exist_ok=True)
         path = workspaces_dir / run_id
         if path.exists():
