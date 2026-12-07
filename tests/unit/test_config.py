@@ -78,3 +78,12 @@ def test_settings_are_immutable() -> None:
     settings = Settings()
     with pytest.raises(ValidationError):
         settings.log_level = "DEBUG"  # type: ignore[misc]
+
+
+def test_git_and_workspace_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings()
+    assert settings.git.author_name == "rezerv-agents"
+    assert settings.git.author_email == "rezerv-agents@localhost"
+    assert settings.workspaces_dir == Path("var/workspaces")
+    monkeypatch.setenv("REZERV_GIT__AUTHOR_NAME", "rezerv-bot")
+    assert Settings().git.author_name == "rezerv-bot"
