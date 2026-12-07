@@ -81,6 +81,21 @@ class GitSettings(BaseModel):
     author_email: str = Field(default="rezerv-agents@localhost", min_length=3)
 
 
+class JobSettings(BaseModel):
+    """The Postgres-backed job runner (stages as resumable jobs)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    poll_interval_seconds: float = Field(default=1.0, gt=0)
+    # A job still "running" after this long belonged to a process that died; its run goes to NEEDS_HUMAN.
+    stale_after_seconds: int = Field(default=3 * 60 * 60, gt=0)
+
+
+# Local development database from docker/compose.dev.yml: bound to 127.0.0.1, no password (trust auth).
+# Real deployments set REZERV_DATABASE_URL; credentials never live in code or config files.
+DEV_DATABASE_URL = "postgresql+asyncpg://rezerv@127.0.0.1:5433/rezerv_agents"
+
+
 class Settings(BaseSettings):
     """Top-level settings for the control service and CLI."""
 
@@ -99,6 +114,8 @@ class Settings(BaseSettings):
     transcripts_dir: Path = Path("var/transcripts")
     workspaces_dir: Path = Path("var/workspaces")
     runs_dir: Path = Path("var/runs")
+    database_url: str = DEV_DATABASE_URL
+    jobs: JobSettings = JobSettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod

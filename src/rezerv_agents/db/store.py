@@ -1,0 +1,444 @@
+"""Persistence for runs: state transitions with audit events, stage results, plans and the job queue.
+
+Every state change goes through ``check_transition`` (``statemachine.py``) while the run row is locked
+(``SELECT ... FOR UPDATE``), and writes a ``run_events`` row in the same transaction. ``apply`` commits a
+whole stage outcome (results, plan, transitions, run fields, job hand-off) atomically, so a crash never
+leaves a run half-updated.
+
+Jobs: ``claim_job`` uses ``FOR UPDATE SKIP LOCKED``, so several workers can share the queue. A partial unique
+index allows at most one queued/running job per run.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from rezerv_agents.db.engine import make_sessionmaker
+from rezerv_agents.db.models import JobRow, PlanRow, RunEventRow, RunRow, StageResultRow
+from rezerv_agents.domain.plan import Plan
+from rezerv_agents.domain.run import (
+    Decision,
+    Job,
+    JobKind,
+    PlanVersion,
+    Run,
+    RunEvent,
+    StageName,
+    StageResult,
+    StageStatus,
+)
+from rezerv_agents.domain.task import Task
+from rezerv_agents.logs import get_logger
+from rezerv_agents.runtime.base import Usage
+from rezerv_agents.statemachine import RunState, check_transition
+
+SYSTEM = "system"
+_RUN_ID_LOCK = 7_340_001  # pg_advisory_xact_lock key for allocating run numbers
+_log = get_logger(__name__)
+
+
+class StoreError(Exception):
+    pass
+
+
+class RunNotFoundError(StoreError):
+    pass
+
+
+class NotAwaitingApprovalError(StoreError):
+    pass
+
+
+class NoPlanError(StoreError):
+    pass
+
+
+def default_worker_id() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+@dataclass
+class NewStageResult:
+    stage: StageName
+    status: StageStatus
+    summary: str
+    started_at: datetime
+    attempt: int = 0
+    output: dict[str, Any] | None = None
+    ground_truth: dict[str, Any] | None = None
+    cost_usd: float = 0.0
+    turns: int = 0
+    usage: Usage = field(default_factory=Usage)
+
+
+@dataclass
+class Change:
+    """Everything one job (or human decision) changes, applied in one transaction by ``RunStore.apply``."""
+
+    results: list[NewStageResult] = field(default_factory=list)
+    plan: Plan | None = None
+    run_fields: dict[str, Any] = field(default_factory=dict)
+    transitions: list[tuple[RunState, str]] = field(default_factory=list)  # (to, reason), in order
+    next_job: tuple[JobKind, dict[str, Any]] | None = None
+    finish_job: int | None = None
+    job_error: str | None = None  # finish the job as failed with this error
+
+
+_RUN_FIELDS = frozenset({"branch", "base_sha", "workspace", "risk", "pr_number"})
+
+
+def _run(row: RunRow) -> Run:
+    return Run(
+        id=row.id,
+        number=row.number,
+        repo=row.repo,
+        task=Task.model_validate(row.task_json),
+        state=RunState(row.state),
+        reason=row.reason,
+        branch=row.branch,
+        base_sha=row.base_sha,
+        workspace=row.workspace,
+        pr_number=row.pr_number,
+        risk=row.risk,
+        asana_task_gid=row.asana_task_gid,
+        created_by=row.created_by,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _stage_result(row: StageResultRow) -> StageResult:
+    return StageResult(
+        stage=row.stage,  # type: ignore[arg-type]
+        attempt=row.attempt,
+        status=row.status,  # type: ignore[arg-type]
+        summary=row.summary,
+        output=row.output_json,
+        ground_truth=row.ground_truth_json,
+        cost_usd=float(row.cost_usd),
+        turns=row.turns,
+        usage=Usage.model_validate(row.usage_json or {}),
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+    )
+
+
+def _job(row: JobRow) -> Job:
+    return Job(id=row.id, run_id=row.run_id, kind=row.kind, payload=row.payload, attempts=row.attempts)  # type: ignore[arg-type]
+
+
+class RunStore:
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._sessions = make_sessionmaker(engine)
+
+    # ------------------------------------------------------------------ runs
+
+    async def create_run(
+        self,
+        *,
+        task: Task,
+        repo: str,
+        created_by: str,
+        min_number: int = 0,
+        asana_task_gid: str | None = None,
+    ) -> Run:
+        """Create a run in ``RECEIVED`` and queue its intake job.
+
+        ``min_number`` keeps new IDs above runs that already exist on disk (CLI runs from M2/M3).
+        """
+        async with self._sessions() as session, session.begin():
+            await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _RUN_ID_LOCK})
+            highest = (await session.execute(select(func.max(RunRow.number)))).scalar_one_or_none() or 0
+            number = max(highest, min_number) + 1
+            row = RunRow(
+                id=f"R-{number:04d}",
+                number=number,
+                repo=repo,
+                task_type=task.task_type,
+                title=task.title,
+                task_json=task.model_dump(),
+                state=RunState.RECEIVED.value,
+                reason="submitted",
+                created_by=created_by,
+                asana_task_gid=asana_task_gid,
+            )
+            session.add(row)
+            await session.flush()
+            session.add(
+                RunEventRow(
+                    run_id=row.id, from_state=None, to_state=row.state, actor=created_by, reason="submitted"
+                )
+            )
+            session.add(JobRow(run_id=row.id, kind="intake", payload={}, status="queued", attempts=0))
+            await session.flush()
+            await session.refresh(row)
+            return _run(row)
+
+    async def get_run(self, run_id: str) -> Run:
+        async with self._sessions() as session:
+            row = await session.get(RunRow, run_id)
+            if row is None:
+                raise RunNotFoundError(f"run not found: {run_id}")
+            return _run(row)
+
+    async def list_runs(self, limit: int = 20) -> list[Run]:
+        async with self._sessions() as session:
+            rows = (
+                await session.execute(select(RunRow).order_by(RunRow.number.desc()).limit(limit))
+            ).scalars()
+            return [_run(r) for r in rows]
+
+    async def events(self, run_id: str) -> list[RunEvent]:
+        async with self._sessions() as session:
+            rows = (
+                await session.execute(
+                    select(RunEventRow).where(RunEventRow.run_id == run_id).order_by(RunEventRow.id)
+                )
+            ).scalars()
+            return [
+                RunEvent(
+                    from_state=RunState(r.from_state) if r.from_state else None,
+                    to_state=RunState(r.to_state),
+                    actor=r.actor,
+                    reason=r.reason,
+                    created_at=r.created_at,
+                )
+                for r in rows
+            ]
+
+    async def stage_results(self, run_id: str, stage: StageName | None = None) -> list[StageResult]:
+        async with self._sessions() as session:
+            query = select(StageResultRow).where(StageResultRow.run_id == run_id)
+            if stage is not None:
+                query = query.where(StageResultRow.stage == stage)
+            rows = (await session.execute(query.order_by(StageResultRow.id))).scalars()
+            return [_stage_result(r) for r in rows]
+
+    async def spent_usd(self, run_id: str) -> float:
+        async with self._sessions() as session:
+            total = (
+                await session.execute(
+                    select(func.coalesce(func.sum(StageResultRow.cost_usd), 0)).where(
+                        StageResultRow.run_id == run_id
+                    )
+                )
+            ).scalar_one()
+            return float(total)
+
+    async def plans(self, run_id: str) -> list[PlanVersion]:
+        async with self._sessions() as session:
+            rows = (
+                await session.execute(
+                    select(PlanRow).where(PlanRow.run_id == run_id).order_by(PlanRow.version)
+                )
+            ).scalars()
+            return [
+                PlanVersion(
+                    version=r.version,
+                    plan=Plan.model_validate(r.plan_json),
+                    feedback=r.feedback,
+                    approved_by=r.approved_by,
+                    approved_at=r.approved_at,
+                    created_at=r.created_at,
+                )
+                for r in rows
+            ]
+
+    async def update_run(self, run_id: str, **fields: Any) -> None:
+        await self.apply(run_id, Change(run_fields=fields))
+
+    async def transition(self, run_id: str, to: RunState, *, actor: str = SYSTEM, reason: str) -> Run:
+        return await self.apply(run_id, Change(transitions=[(to, reason)]), actor=actor)
+
+    # ------------------------------------------------------------------ atomic changes
+
+    async def _locked_run(self, session: AsyncSession, run_id: str) -> RunRow:
+        row = (
+            await session.execute(select(RunRow).where(RunRow.id == run_id).with_for_update())
+        ).scalar_one_or_none()
+        if row is None:
+            raise RunNotFoundError(f"run not found: {run_id}")
+        return row
+
+    @staticmethod
+    def _transition(session: AsyncSession, row: RunRow, to: RunState, actor: str, reason: str) -> None:
+        current = RunState(row.state)
+        check_transition(row.id, current, to)
+        session.add(
+            RunEventRow(
+                run_id=row.id, from_state=current.value, to_state=to.value, actor=actor, reason=reason
+            )
+        )
+        row.state = to.value
+        row.reason = reason
+        row.updated_at = datetime.now(UTC)
+
+    async def apply(self, run_id: str, change: Change, *, actor: str = SYSTEM) -> Run:
+        unknown = set(change.run_fields) - _RUN_FIELDS
+        if unknown:
+            raise StoreError(f"cannot update run fields: {sorted(unknown)}")
+        async with self._sessions() as session, session.begin():
+            row = await self._locked_run(session, run_id)
+            for result in change.results:
+                session.add(
+                    StageResultRow(
+                        run_id=run_id,
+                        stage=result.stage,
+                        attempt=result.attempt,
+                        status=result.status,
+                        summary=result.summary,
+                        output_json=result.output,
+                        ground_truth_json=result.ground_truth,
+                        cost_usd=round(result.cost_usd, 6),
+                        turns=result.turns,
+                        usage_json=result.usage.model_dump(),
+                        started_at=result.started_at,
+                    )
+                )
+            if change.plan is not None:
+                version = (
+                    await session.execute(
+                        select(func.coalesce(func.max(PlanRow.version), 0)).where(PlanRow.run_id == run_id)
+                    )
+                ).scalar_one() + 1
+                session.add(
+                    PlanRow(run_id=run_id, version=version, plan_json=change.plan.model_dump(mode="json"))
+                )
+            for key, value in change.run_fields.items():
+                setattr(row, key, value)
+            if change.run_fields:
+                row.updated_at = datetime.now(UTC)
+            for to, reason in change.transitions:
+                self._transition(session, row, to, actor, reason)
+            if change.finish_job is not None:
+                await session.execute(
+                    update(JobRow)
+                    .where(JobRow.id == change.finish_job)
+                    .values(
+                        status="failed" if change.job_error else "done",
+                        last_error=change.job_error,
+                        finished_at=func.now(),
+                    )
+                )
+            if change.next_job is not None:
+                kind, payload = change.next_job
+                await session.flush()  # the finished job must be inactive before the next one is queued
+                session.add(JobRow(run_id=run_id, kind=kind, payload=payload, status="queued", attempts=0))
+            await session.flush()
+            await session.refresh(row)
+            return _run(row)
+
+    async def decide(self, run_id: str, decision: Decision, *, actor: str, feedback: str = "") -> Run:
+        """A human's answer at ``AWAITING_APPROVAL``: approve, revise (with feedback) or stop."""
+        async with self._sessions() as session, session.begin():
+            row = await self._locked_run(session, run_id)
+            if row.state != RunState.AWAITING_APPROVAL.value:
+                raise NotAwaitingApprovalError(f"{run_id} is {row.state}, not waiting for plan approval")
+            latest = (
+                await session.execute(
+                    select(PlanRow).where(PlanRow.run_id == run_id).order_by(PlanRow.version.desc()).limit(1)
+                )
+            ).scalar_one_or_none()
+            if decision == "approve":
+                if latest is None:
+                    raise NoPlanError(f"{run_id} has no plan to approve")
+                self._transition(session, row, RunState.APPROVED, actor, f"plan v{latest.version} approved")
+                latest.approved_by = actor
+                latest.approved_at = datetime.now(UTC)
+                session.add(JobRow(run_id=run_id, kind="test", payload={}, status="queued", attempts=0))
+            elif decision == "revise":
+                text_feedback = feedback.strip() or "Please revise the plan."
+                self._transition(session, row, RunState.PLANNING, actor, "plan revision requested")
+                if latest is not None:
+                    latest.feedback = text_feedback
+                session.add(JobRow(run_id=run_id, kind="plan", payload={}, status="queued", attempts=0))
+            else:
+                self._transition(session, row, RunState.CANCELLED, actor, "stopped at plan approval")
+            await session.flush()
+            await session.refresh(row)
+            return _run(row)
+
+    # ------------------------------------------------------------------ jobs
+
+    async def claim_job(self, worker: str, run_id: str | None = None) -> Job | None:
+        """Take the oldest queued job (optionally only for ``run_id``) and mark it running."""
+        async with self._sessions() as session, session.begin():
+            query = (
+                select(JobRow.id)
+                .where(JobRow.status == "queued", JobRow.run_after <= func.now())
+                .order_by(JobRow.id)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+            if run_id is not None:
+                query = query.where(JobRow.run_id == run_id)
+            job_id = (await session.execute(query)).scalar_one_or_none()
+            if job_id is None:
+                return None
+            row = (
+                await session.execute(
+                    update(JobRow)
+                    .where(JobRow.id == job_id)
+                    .values(
+                        status="running",
+                        locked_at=func.now(),
+                        locked_by=worker,
+                        attempts=JobRow.attempts + 1,
+                    )
+                    .returning(JobRow)
+                )
+            ).scalar_one()
+            return _job(row)
+
+    async def active_job(self, run_id: str) -> Job | None:
+        async with self._sessions() as session:
+            row = (
+                await session.execute(
+                    select(JobRow).where(JobRow.run_id == run_id, JobRow.status.in_(("queued", "running")))
+                )
+            ).scalar_one_or_none()
+            return _job(row) if row is not None else None
+
+    async def recover_stale_jobs(self, older_than_seconds: int) -> list[str]:
+        """Jobs left ``running`` by a process that died: fail them and move their runs to NEEDS_HUMAN."""
+        cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
+        async with self._sessions() as session:
+            stale: Sequence[JobRow] = (
+                (
+                    await session.execute(
+                        select(JobRow).where(JobRow.status == "running", JobRow.locked_at < cutoff)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        recovered: list[str] = []
+        for job in stale:
+            await self.interrupt(job.id, job.run_id, job.kind, f"worker {job.locked_by} stopped responding")
+            recovered.append(job.run_id)
+        return recovered
+
+    async def interrupt(
+        self, job_id: int, run_id: str, kind: str, why: str, results: list[NewStageResult] | None = None
+    ) -> Run:
+        reason = (
+            f"interrupted while running the {kind} stage ({why}); the workspace may contain partial changes"
+        )
+        _log.warning("job interrupted", extra={"run_id": run_id, "job_id": job_id, "reason": reason})
+        return await self.apply(
+            run_id,
+            Change(
+                results=results or [],
+                transitions=[(RunState.NEEDS_HUMAN, reason)],
+                finish_job=job_id,
+                job_error=reason,
+            ),
+        )

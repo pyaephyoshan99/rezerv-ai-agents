@@ -1,31 +1,39 @@
-"""Orchestrates the stages of one run (BUILD_SPEC.md sections 5, 7.4, 12.4; CLI form for M3).
+"""Stages of a run as resumable jobs (BUILD_SPEC.md sections 5, 7.4, 12.4).
 
-    intake (rules) -> baseline checks -> plan -> engineer approves / revises / stops
-      -> Tester -> fail-first check (one retry) -> commit
-      -> Coder -> guard + commit -> build, tests, static checks -> Reviewer
-           approve          -> done
-           request_changes  -> Coder again (review issues + current failures only)
-           checks fail      -> Coder again (current failures only)
-      at most 1 + max_review_rounds Coder rounds; the same failure 3 times -> needs_human
+Each job runs one stage, reading everything it needs from the database (plan, earlier stage results, the run's
+workspace on disk), and ends with one atomic ``Change``: stage results, state transitions (with audit events)
+and the next job. Nothing waits in memory, so a run can sit at ``AWAITING_APPROVAL`` for days and resume in a
+new process.
 
-Every agent call gets what is left of the run's cost budget (``max_cost_usd_per_run``). Hand-offs between
-agents are structured outputs only, never transcripts (section 12.2). The persisted state machine, resumable
-stages and the gateway arrive in M4; here the whole run happens in one process.
+    job       starts in  does                                                   ends in
+    intake    RECEIVED   workspace, intake rules, baseline build + tests        PLANNING (+plan), MANUAL_ONLY
+    plan      PLANNING   Planner (with engineer feedback on revise)             AWAITING_APPROVAL
+    (human)   AWAITING_  approve: APPROVED (+test), revise: PLANNING (+plan), stop: CANCELLED
+    test      APPROVED   Tester + fail-first check (one retry), commit          CODING (+code 1)
+    code n    CODING     Coder round n, guard, commit, build/tests/static       REVIEWING (+review n),
+                                                                            CODING (+code n+1)
+    review n  REVIEWING  Reviewer                                               DONE, CODING (+code n+1)
+
+Any stage may end in NEEDS_HUMAN (budget, early stop, rounds exhausted, guard, interrupted) or FAILED
+(agent or workspace errors). At most ``1 + max_review_rounds`` Coder rounds; the same failure 3 times
+stops early.
+Hand-offs between agents are structured outputs from ``stage_results``, never transcripts (section 12.2).
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
-
-from pydantic import BaseModel, ConfigDict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from rezerv_agents.agents.coder import run_coder
 from rezerv_agents.agents.intake import assess_plan, assess_task
-from rezerv_agents.agents.planner import render_plan_markdown, run_planner
+from rezerv_agents.agents.planner import run_planner
 from rezerv_agents.agents.reviewer import run_reviewer
 from rezerv_agents.agents.tester import run_tester
 from rezerv_agents.checks import (
@@ -41,11 +49,11 @@ from rezerv_agents.checks import (
     render_failures,
 )
 from rezerv_agents.config import AgentRole, Settings
+from rezerv_agents.db.store import Change, NewStageResult, RunStore
 from rezerv_agents.domain.plan import Plan
-from rezerv_agents.domain.repo_config import RepoConfig
-from rezerv_agents.domain.results import CodeResult, ReviewIssue, TestResult
-from rezerv_agents.domain.run import RunOutcome, RunReport, StageName, StageRecord
-from rezerv_agents.domain.task import Task
+from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, load_repo_config
+from rezerv_agents.domain.results import CodeResult, Review, ReviewIssue, TestResult
+from rezerv_agents.domain.run import Job, JobKind, Run, StageName, StageResult
 from rezerv_agents.logs import get_logger
 from rezerv_agents.policy import build_write_policy
 from rezerv_agents.runtime.base import (
@@ -57,6 +65,7 @@ from rezerv_agents.runtime.base import (
     Usage,
     agent_budget,
 )
+from rezerv_agents.statemachine import RunState
 from rezerv_agents.workspace import Workspace, WorkspaceError
 
 EARLY_STOP_REPEATS = 3  # section 12.4
@@ -64,25 +73,16 @@ MAX_TESTER_ATTEMPTS = 2  # first try + one retry with the fail-first feedback (s
 
 _log = get_logger(__name__)
 
-
-class ApprovalDecision(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    action: Literal["approve", "revise", "stop"]
-    feedback: str = ""
-
-
-Approver = Callable[[Plan, str], Awaitable[ApprovalDecision]]
-"""Shows the plan (as Markdown) to an engineer and returns their decision."""
-
 Notifier = Callable[[str], None]
+ChecksFactory = Callable[[Path, RepoConfig, Settings], CheckRunner]
 
-
-class StopRun(Exception):  # noqa: N818 - control flow, not an error
-    def __init__(self, outcome: RunOutcome, reason: str) -> None:
-        super().__init__(reason)
-        self.outcome: RunOutcome = outcome
-        self.reason = reason
+EXPECTED_STATE: dict[JobKind, RunState] = {
+    "intake": RunState.RECEIVED,
+    "plan": RunState.PLANNING,
+    "test": RunState.APPROVED,
+    "code": RunState.CODING,
+    "review": RunState.REVIEWING,
+}
 
 
 def _ignore(_: str) -> None:
@@ -90,334 +90,517 @@ def _ignore(_: str) -> None:
 
 
 @dataclass
-class Pipeline:
-    runtime: AgentRuntime
+class Services:
+    """What stage jobs need besides the store. Passed explicitly (no global state)."""
+
     settings: Settings
-    checks: CheckRunner
-    approve: Approver
+    runtime: AgentRuntime
+    checks_factory: ChecksFactory
     notify: Notifier = _ignore
-    _report: RunReport | None = field(default=None, init=False, repr=False)
 
-    # ------------------------------------------------------------------ entry point
 
-    async def run(self, workspace: Workspace, repo_config: RepoConfig, task: Task) -> RunReport:
-        report = RunReport(
-            run_id=workspace.run_id,
-            task=task,
-            workspace=str(workspace.path),
-            branch=workspace.branch,
-            base_sha=workspace.base_sha,
-        )
-        self._report = report
-        log = _log.bind(run_id=workspace.run_id)
-        try:
-            await self._run(workspace, repo_config, task)
-            report.outcome, report.reason = "done", "the Reviewer approved and all checks pass"
-        except StopRun as stop:
-            report.outcome, report.reason = stop.outcome, stop.reason
-        except BudgetExceededError as exc:
-            report.outcome, report.reason = "needs_human", f"budget exceeded: {exc}"
-        except (AgentRuntimeError, WorkspaceError) as exc:
-            report.outcome, report.reason = "failed", f"{type(exc).__name__}: {exc}"
-        log.info(
-            "run finished",
-            extra={"outcome": report.outcome, "reason": report.reason, "cost_usd": report.cost_usd},
-        )
-        self.notify(f"[{report.run_id}] {report.outcome}: {report.reason}")
-        return report
+class StopRun(Exception):  # noqa: N818 - control flow, not an error
+    def __init__(self, to: RunState, reason: str) -> None:
+        super().__init__(reason)
+        self.to = to
+        self.reason = reason
 
-    # ------------------------------------------------------------------ helpers
+
+@dataclass
+class JobContext:
+    run: Run
+    job: Job
+    store: RunStore
+    services: Services
+    spent_before: float
+    results: list[NewStageResult] = field(default_factory=list)
+    new_plan: Plan | None = None
+    _workspace: Workspace | None = None
+    _repo_config: RepoConfig | None = None
+
+    # ------------------------------------------------------------------ workspace and config
 
     @property
-    def report(self) -> RunReport:
-        if self._report is None:
-            raise RuntimeError("pipeline is not running")
-        return self._report
+    def workspace(self) -> Workspace:
+        if self._workspace is None:
+            run = self.run
+            if not (run.workspace and run.branch and run.base_sha):
+                raise WorkspaceError(f"{run.id} has no workspace yet")
+            self._workspace = Workspace.open(
+                path=Path(run.workspace),
+                run_id=run.id,
+                branch=run.branch,
+                base_sha=run.base_sha,
+                git=self.services.settings.git,
+            )
+        return self._workspace
 
-    def _record(
+    @property
+    def repo_config(self) -> RepoConfig:
+        if self._repo_config is None:
+            self._repo_config = load_repo_config(self.workspace.path)
+        return self._repo_config
+
+    def checks(self) -> CheckRunner:
+        return self.services.checks_factory(self.workspace.path, self.repo_config, self.services.settings)
+
+    # ------------------------------------------------------------------ accounting
+
+    @property
+    def spent(self) -> float:
+        return self.spent_before + sum(r.cost_usd for r in self.results)
+
+    def budget(self) -> RunBudget:
+        cap = self.repo_config.budget.max_cost_usd_per_run
+        remaining = cap - self.spent
+        if remaining <= 0:
+            raise StopRun(RunState.NEEDS_HUMAN, f"budget exceeded: ${self.spent:.2f} spent of ${cap:.2f}")
+        return agent_budget(self.repo_config, remaining)
+
+    def record(
         self,
         stage: StageName,
         ok: bool,
         summary: str,
         *,
-        round_number: int = 0,
+        attempt: int = 0,
         started: float,
         result: AgentResult[Any] | None = None,
+        output: dict[str, Any] | None = None,
+        ground_truth: dict[str, Any] | None = None,
     ) -> None:
-        self.report.stages.append(
-            StageRecord(
+        elapsed = time.monotonic() - started
+        self.results.append(
+            NewStageResult(
                 stage=stage,
-                round=round_number,
-                ok=ok,
+                status="ok" if ok else "failed",
                 summary=summary,
+                started_at=datetime.fromtimestamp(time.time() - elapsed, UTC),
+                attempt=attempt,
+                output=output if output is not None else (result.output.model_dump() if result else None),
+                ground_truth=ground_truth,
                 cost_usd=result.cost_usd if result else 0.0,
                 turns=result.turns if result else 0,
                 usage=result.usage if result else Usage(),
-                duration_s=round(time.monotonic() - started, 1),
             )
         )
         mark = "ok" if ok else "FAILED"
         cost = f" (${result.cost_usd:.4f})" if result else ""
-        label = f"{stage} {round_number}" if round_number else stage
-        self.notify(f"[{self.report.run_id}] {label}: {mark}{cost} - {summary}")
+        label = f"{stage} {attempt}" if attempt else stage
+        self.services.notify(f"[{self.run.id}] {label}: {mark}{cost} - {summary}")
 
-    def _budget(self, repo_config: RepoConfig) -> RunBudget:
-        remaining = repo_config.budget.max_cost_usd_per_run - self.report.cost_usd
-        if remaining <= 0:
+    # ------------------------------------------------------------------ earlier results
+
+    async def latest(self, stage: StageName, *, ok: bool | None = None) -> StageResult | None:
+        results = await self.store.stage_results(self.run.id, stage)
+        if ok is not None:
+            results = [r for r in results if r.ok == ok]
+        return results[-1] if results else None
+
+    async def approved_plan(self) -> Plan:
+        approved = [p for p in await self.store.plans(self.run.id) if p.approved_by]
+        if not approved:
+            raise StopRun(RunState.FAILED, "no approved plan found")
+        return approved[-1].plan
+
+
+# --------------------------------------------------------------------------------------------------
+# Stage handlers
+# --------------------------------------------------------------------------------------------------
+
+
+async def handle_intake(ctx: JobContext) -> Change:
+    run = await ctx.store.transition(ctx.run.id, RunState.INTAKE, reason="intake started")
+    ctx.run = run
+    started = time.monotonic()
+    source_config = load_repo_config(Path(run.repo))
+    intake = assess_task(run.task, source_config)
+    ctx.record(
+        "intake",
+        intake.decision == "proceed",
+        f"{intake.decision}: {'; '.join(intake.reasons)}",
+        started=started,
+        output=intake.model_dump(),
+    )
+    if intake.decision != "proceed":
+        raise StopRun(RunState.MANUAL_ONLY, f"intake decided {intake.decision}: {'; '.join(intake.reasons)}")
+
+    workspace = await Workspace.create(
+        source=run.repo,
+        run_id=run.id,
+        title=run.task.title,
+        base_branch=source_config.base_branch,
+        workspaces_dir=ctx.services.settings.workspaces_dir,
+        git=ctx.services.settings.git,
+    )
+    ctx.run = await ctx.store.apply(
+        run.id,
+        Change(
+            run_fields={
+                "workspace": str(workspace.path),
+                "branch": workspace.branch,
+                "base_sha": workspace.base_sha,
+                "risk": intake.risk,
+            }
+        ),
+    )
+    ctx._workspace = workspace
+
+    started = time.monotonic()
+    checks = ctx.checks()
+    build = await checks.build()
+    report = await checks.tests() if build.ok else TestReport(ok=False)
+    verdict = baseline_verdict(build, report)
+    summary = report.counts() if verdict.ok else f"{verdict.reason}\n{verdict.feedback}".strip()
+    ctx.record("baseline", verdict.ok, summary, started=started, ground_truth={"report": report.model_dump()})
+    if not verdict.ok:
+        raise StopRun(RunState.NEEDS_HUMAN, f"base branch is not green: {verdict.reason}")
+    return Change(
+        transitions=[
+            (RunState.CONTEXT, "intake passed; base branch is green"),
+            (RunState.PLANNING, "context step not built yet (M9)"),
+        ],
+        next_job=("plan", {}),
+    )
+
+
+async def handle_plan(ctx: JobContext) -> Change:
+    run = ctx.run
+    versions = await ctx.store.plans(run.id)
+    previous = versions[-1] if versions else None
+    started = time.monotonic()
+    result = await run_planner(
+        runtime=ctx.services.runtime,
+        settings=ctx.services.settings,
+        workspace=ctx.workspace.path,
+        repo_config=ctx.repo_config,
+        task=run.task,
+        feedback=previous.feedback if previous else None,
+        previous_plan=previous.plan if previous else None,
+        budget=ctx.budget(),
+    )
+    plan = result.output
+    ctx.new_plan = plan
+    version = len(versions) + 1
+    ctx.record("planning", True, plan.summary, attempt=version, started=started, result=result)
+    check = assess_plan(plan, run.task, ctx.repo_config)
+    if check.decision != "proceed":
+        raise StopRun(RunState.NEEDS_HUMAN, f"the plan {check.decision}: {'; '.join(check.reasons)}")
+    return Change(transitions=[(RunState.AWAITING_APPROVAL, f"plan v{version} ready for approval")])
+
+
+async def handle_test(ctx: JobContext) -> Change:
+    ctx.run = await ctx.store.transition(ctx.run.id, RunState.TESTING, reason="testing started")
+    run, workspace, repo_config = ctx.run, ctx.workspace, ctx.repo_config
+    plan = await ctx.approved_plan()
+    baseline_result = await ctx.latest("baseline", ok=True)
+    if baseline_result is None or baseline_result.ground_truth is None:
+        raise StopRun(RunState.FAILED, "no baseline test report found")
+    baseline = TestReport.model_validate(baseline_result.ground_truth["report"])
+    tester_policy = build_write_policy(AgentRole.TESTER, workspace.path, repo_config)
+    checks = ctx.checks()
+
+    feedback: str | None = None
+    for attempt in range(1, MAX_TESTER_ATTEMPTS + 1):
+        started = time.monotonic()
+        result = await run_tester(
+            runtime=ctx.services.runtime,
+            settings=ctx.services.settings,
+            workspace=workspace.path,
+            repo_config=repo_config,
+            task=run.task,
+            plan=plan,
+            budget=ctx.budget(),
+            check_feedback=feedback,
+        )
+        tests = result.output
+        ctx.record(
+            "testing",
+            True,
+            f"{len(tests.tests_added)} test(s): " + ", ".join(t.name for t in tests.tests_added),
+            attempt=attempt,
+            started=started,
+            result=result,
+        )
+
+        started = time.monotonic()
+        changed = [c.path for c in await workspace.changed_files()]
+        problems = guard_changed_paths(changed, tester_policy, repo_config.risk.manual_only)
+        if problems:
+            ctx.record("fail_first", False, "; ".join(problems), attempt=attempt, started=started)
             raise StopRun(
-                "needs_human",
-                f"budget exceeded: ${self.report.cost_usd:.2f} spent of "
-                f"${repo_config.budget.max_cost_usd_per_run:.2f}",
+                RunState.NEEDS_HUMAN, "the Tester changed files it may not change: " + "; ".join(problems)
             )
-        return agent_budget(repo_config, remaining)
-
-    # ------------------------------------------------------------------ stages
-
-    async def _run(self, workspace: Workspace, repo_config: RepoConfig, task: Task) -> None:
-        self._intake(task, repo_config)
-        baseline = await self._baseline()
-        plan = await self._plan(workspace, repo_config, task)
-        tests, failures, tester_commit = await self._test(workspace, repo_config, task, plan, baseline)
-        await self._code_and_review(workspace, repo_config, task, plan, tests, failures, tester_commit)
-
-    def _intake(self, task: Task, repo_config: RepoConfig) -> None:
-        started = time.monotonic()
-        intake = assess_task(task, repo_config)
-        self.report.intake = intake
-        ok = intake.decision == "proceed"
-        self._record("intake", ok, f"{intake.decision}: {'; '.join(intake.reasons)}", started=started)
-        if not ok:
-            raise StopRun("manual_only", f"intake decided {intake.decision}: {'; '.join(intake.reasons)}")
-
-    async def _baseline(self) -> TestReport:
-        started = time.monotonic()
-        build = await self.checks.build()
-        report = await self.checks.tests() if build.ok else TestReport(ok=False)
-        verdict = baseline_verdict(build, report)
-        summary = report.counts() if verdict.ok else f"{verdict.reason}\n{verdict.feedback}".strip()
-        self._record("baseline", verdict.ok, summary, started=started)
-        if not verdict.ok:
-            raise StopRun("needs_human", f"base branch is not green: {verdict.reason}")
-        return report
-
-    async def _plan(self, workspace: Workspace, repo_config: RepoConfig, task: Task) -> Plan:
-        feedback: str | None = None
-        previous: Plan | None = None
-        attempt = 0
-        while True:
-            attempt += 1
-            started = time.monotonic()
-            result = await run_planner(
-                runtime=self.runtime,
-                settings=self.settings,
-                workspace=workspace.path,
-                repo_config=repo_config,
-                task=task,
-                feedback=feedback,
-                previous_plan=previous,
-                budget=self._budget(repo_config),
+        report = await checks.tests()
+        verdict = fail_first_verdict(
+            report=report,
+            baseline=baseline,
+            tests_added=tests.tests_added,
+            task_type=run.task.task_type,
+            tester_paths=changed,
+        )
+        if verdict.ok:
+            commit = await workspace.commit(
+                AgentRole.TESTER, "add tests for " + ", ".join(ac.id for ac in plan.acceptance_criteria)
             )
-            plan = result.output
-            self.report.plan = plan
-            self._record("planning", True, plan.summary, round_number=attempt, started=started, result=result)
-
-            check = assess_plan(plan, task, repo_config)
-            if check.decision != "proceed":
-                self.report.intake = check
-                raise StopRun("manual_only", f"the plan {check.decision}: {'; '.join(check.reasons)}")
-
-            decision = await self.approve(plan, render_plan_markdown(plan, title=task.title))
-            if decision.action == "approve":
-                return plan
-            if decision.action == "stop":
-                raise StopRun("cancelled", "the engineer stopped the run at plan approval")
-            feedback, previous = decision.feedback or "Please revise the plan.", plan
-
-    async def _test(
-        self,
-        workspace: Workspace,
-        repo_config: RepoConfig,
-        task: Task,
-        plan: Plan,
-        baseline: TestReport,
-    ) -> tuple[TestResult, str, str]:
-        tester_policy = build_write_policy(AgentRole.TESTER, workspace.path, repo_config)
-        feedback: str | None = None
-        for attempt in range(1, MAX_TESTER_ATTEMPTS + 1):
-            started = time.monotonic()
-            result = await run_tester(
-                runtime=self.runtime,
-                settings=self.settings,
-                workspace=workspace.path,
-                repo_config=repo_config,
-                task=task,
-                plan=plan,
-                budget=self._budget(repo_config),
-                check_feedback=feedback,
-            )
-            tests = result.output
-            self.report.tests = tests
-            self._record(
-                "testing",
+            if commit is None:
+                ctx.record("fail_first", False, "no files changed", attempt=attempt, started=started)
+                raise StopRun(RunState.NEEDS_HUMAN, "the Tester reported tests but changed no files")
+            ctx.record(
+                "fail_first",
                 True,
-                f"{len(tests.tests_added)} test(s): " + ", ".join(t.name for t in tests.tests_added),
-                round_number=attempt,
+                verdict.reason,
+                attempt=attempt,
                 started=started,
-                result=result,
+                ground_truth={"commit": commit, "initial_failures": _initial_failures(report, baseline)},
             )
-
-            started = time.monotonic()
-            changed = [c.path for c in await workspace.changed_files()]
-            problems = guard_changed_paths(changed, tester_policy, repo_config.risk.manual_only)
-            if problems:
-                self._record("fail_first", False, "; ".join(problems), round_number=attempt, started=started)
-                raise StopRun(
-                    "needs_human", "the Tester changed files it may not change: " + "; ".join(problems)
-                )
-
-            report = await self.checks.tests()
-            verdict = fail_first_verdict(
-                report=report,
-                baseline=baseline,
-                tests_added=tests.tests_added,
-                task_type=task.task_type,
-                tester_paths=changed,
+            return Change(
+                transitions=[(RunState.CODING, "new tests fail before the change")],
+                next_job=("code", {"round": 1}),
             )
-            self._record("fail_first", verdict.ok, verdict.reason, round_number=attempt, started=started)
-            if verdict.ok:
-                commit = await workspace.commit(
-                    AgentRole.TESTER,
-                    "add tests for " + ", ".join(ac.id for ac in plan.acceptance_criteria),
-                )
-                if commit is None:
-                    raise StopRun("needs_human", "the Tester reported tests but changed no files")
-                self.report.commits.append(commit)
-                return tests, _initial_failures(report, baseline), commit
-            feedback = f"{verdict.reason}\n{verdict.feedback}".strip()
-        raise StopRun(
-            "needs_human", f"fail-first check failed after {MAX_TESTER_ATTEMPTS} attempts: {feedback}"
+        ctx.record(
+            "fail_first",
+            False,
+            verdict.reason,
+            attempt=attempt,
+            started=started,
+            ground_truth={"feedback": verdict.feedback},
         )
+        feedback = f"{verdict.reason}\n{verdict.feedback}".strip()
+    raise StopRun(
+        RunState.NEEDS_HUMAN, f"fail-first check failed after {MAX_TESTER_ATTEMPTS} attempts: {feedback}"
+    )
 
-    async def _code_and_review(
-        self,
-        workspace: Workspace,
-        repo_config: RepoConfig,
-        task: Task,
-        plan: Plan,
-        tests: TestResult,
-        failures: str,
-        tester_commit: str,
-    ) -> None:
-        coder_policy = build_write_policy(AgentRole.CODER, workspace.path, repo_config)
-        max_rounds = 1 + repo_config.budget.max_review_rounds
-        seen: Counter[str] = Counter()
-        review_issues: list[ReviewIssue] = []
-        check_feedback: str | None = None
-        last_problem = ""
-        for round_number in range(1, max_rounds + 1):
-            started = time.monotonic()
-            result = await run_coder(
-                runtime=self.runtime,
-                settings=self.settings,
-                workspace=workspace.path,
-                repo_config=repo_config,
-                task=task,
-                plan=plan,
-                tests=tests,
-                failures=failures,
-                round_number=round_number,
-                budget=self._budget(repo_config),
-                review_issues=review_issues,
-                check_feedback=check_feedback,
-            )
-            code: CodeResult = result.output
-            self._record(
-                "coding", True, code.summary, round_number=round_number, started=started, result=result
-            )
 
-            started = time.monotonic()
-            changed = [c.path for c in await workspace.changed_files(since=tester_commit)]
-            problems = guard_changed_paths(changed, coder_policy, repo_config.risk.manual_only)
-            if problems:
-                self._record("checks", False, "; ".join(problems), round_number=round_number, started=started)
-                raise StopRun(
-                    "needs_human", "the Coder changed files it may not change: " + "; ".join(problems)
-                )
-            commit = await workspace.commit(AgentRole.CODER, code.summary)
-            if commit is not None:
-                self.report.commits.append(commit)
+async def handle_code(ctx: JobContext) -> Change:
+    run, workspace, repo_config = ctx.run, ctx.workspace, ctx.repo_config
+    round_number = int(ctx.job.payload.get("round", 1))
+    max_rounds = 1 + repo_config.budget.max_review_rounds
+    plan = await ctx.approved_plan()
+    tests_result = await ctx.latest("testing")
+    fail_first = await ctx.latest("fail_first", ok=True)
+    if (
+        tests_result is None
+        or tests_result.output is None
+        or fail_first is None
+        or fail_first.ground_truth is None
+    ):
+        raise StopRun(RunState.FAILED, "no accepted tests found")
+    tests = TestResult.model_validate(tests_result.output)
+    tester_commit = str(fail_first.ground_truth["commit"])
 
-            verdict, check_results = await self._post_code_checks(tests)
-            self._record("checks", verdict.ok, verdict.reason, round_number=round_number, started=started)
-            if not verdict.ok:
-                signature = verdict.signature or verdict.reason
-                seen[signature] += 1
-                if seen[signature] >= EARLY_STOP_REPEATS:
-                    raise StopRun(
-                        "needs_human",
-                        f"early stop: the same failure repeated {EARLY_STOP_REPEATS} times "
-                        f"({verdict.reason})",
-                    )
-                check_feedback = f"{verdict.reason}\n{verdict.feedback}".strip()
-                failures = ""
-                last_problem = f"checks still failing: {verdict.reason}"
-                continue  # keep any pending review issues for the next round
-
-            started = time.monotonic()
-            review_result = await run_reviewer(
-                runtime=self.runtime,
-                settings=self.settings,
-                workspace=workspace.path,
-                repo_config=repo_config,
-                task=task,
-                plan=plan,
-                diff=await workspace.diff(),
-                check_results=check_results,
-                round_number=round_number,
-                budget=self._budget(repo_config),
-            )
-            review = review_result.output
-            self.report.review = review
-            self._record(
-                "reviewing",
-                review.verdict == "approve",
-                f"{review.verdict}: {review.summary}",
-                round_number=round_number,
-                started=started,
-                result=review_result,
-            )
-            if review.verdict == "approve":
-                return
+    all_checks = await ctx.store.stage_results(run.id, "checks")
+    previous_check = next((c for c in reversed(all_checks) if c.attempt == round_number - 1), None)
+    check_feedback = None
+    if previous_check is not None and not previous_check.ok and previous_check.ground_truth:
+        check_feedback = (
+            f"{previous_check.summary}\n{previous_check.ground_truth.get('feedback', '')}".strip()
+        )
+    last_review = await ctx.latest("reviewing")
+    review_issues: list[ReviewIssue] = []
+    if last_review is not None and last_review.output is not None:
+        review = Review.model_validate(last_review.output)
+        if review.verdict == "request_changes":
             review_issues = list(review.issues)
-            check_feedback = None
-            failures = ""
-            last_problem = f"the Reviewer still requests changes ({len(review.issues)} issue(s))"
-        raise StopRun(
-            "needs_human",
-            f"review rounds exhausted ({repo_config.budget.max_review_rounds} rounds after the first): "
-            f"{last_problem}",
-        )
+    failures = str(fail_first.ground_truth.get("initial_failures", "")) if round_number == 1 else ""
 
-    async def _post_code_checks(self, tests: TestResult) -> tuple[Verdict, str]:
-        """Checks 1, 3 and 4 (section 7.4). Returns the verdict and a summary for the Reviewer."""
-        build = await self.checks.build()
-        if not build.ok:
-            return pass_verdict(build=build, report=None, tests_added=tests.tests_added, static=None), ""
-        report = await self.checks.tests()
-        first = pass_verdict(build=build, report=report, tests_added=tests.tests_added, static=None)
-        if not first.ok:
-            return first, ""
-        static = await self.checks.static_checks()
-        verdict = pass_verdict(build=build, report=report, tests_added=tests.tests_added, static=static)
-        summary = "\n".join(
-            [
-                "Build: passed",
-                f"Tests: {report.counts()}",
-                "New tests (all passing): " + ", ".join(t.name for t in tests.tests_added),
-                "Static checks: " + ("passed" if static.ok else "FAILED"),
+    started = time.monotonic()
+    result = await run_coder(
+        runtime=ctx.services.runtime,
+        settings=ctx.services.settings,
+        workspace=workspace.path,
+        repo_config=repo_config,
+        task=run.task,
+        plan=plan,
+        tests=tests,
+        failures=failures,
+        round_number=round_number,
+        budget=ctx.budget(),
+        review_issues=review_issues,
+        check_feedback=check_feedback,
+    )
+    code: CodeResult = result.output
+
+    coder_policy = build_write_policy(AgentRole.CODER, workspace.path, repo_config)
+    changed = [c.path for c in await workspace.changed_files(since=tester_commit)]
+    problems = guard_changed_paths(changed, coder_policy, repo_config.risk.manual_only)
+    if problems:
+        ctx.record("coding", False, "; ".join(problems), attempt=round_number, started=started, result=result)
+        raise StopRun(
+            RunState.NEEDS_HUMAN, "the Coder changed files it may not change: " + "; ".join(problems)
+        )
+    commit = await workspace.commit(AgentRole.CODER, code.summary)
+    ctx.record(
+        "coding",
+        True,
+        code.summary,
+        attempt=round_number,
+        started=started,
+        result=result,
+        ground_truth={"commit": commit},
+    )
+
+    started = time.monotonic()
+    verdict, check_results = await _post_code_checks(ctx.checks(), tests)
+    ctx.record(
+        "checks",
+        verdict.ok,
+        verdict.reason,
+        attempt=round_number,
+        started=started,
+        ground_truth={
+            "feedback": verdict.feedback,
+            "signature": verdict.signature,
+            "check_results": check_results,
+        },
+    )
+    if verdict.ok:
+        return Change(
+            transitions=[(RunState.REVIEWING, f"round {round_number}: all checks pass")],
+            next_job=("review", {"round": round_number}),
+        )
+    seen = Counter(str((c.ground_truth or {}).get("signature") or c.summary) for c in all_checks if not c.ok)
+    seen[verdict.signature or verdict.reason] += 1
+    if seen[verdict.signature or verdict.reason] >= EARLY_STOP_REPEATS:
+        raise StopRun(
+            RunState.NEEDS_HUMAN,
+            f"early stop: the same failure repeated {EARLY_STOP_REPEATS} times ({verdict.reason})",
+        )
+    if round_number + 1 > max_rounds:
+        raise StopRun(
+            RunState.NEEDS_HUMAN,
+            f"review rounds exhausted ({repo_config.budget.max_review_rounds} rounds after the first): "
+            f"checks still failing: {verdict.reason}",
+        )
+    return Change(next_job=("code", {"round": round_number + 1}))
+
+
+async def handle_review(ctx: JobContext) -> Change:
+    run, workspace, repo_config = ctx.run, ctx.workspace, ctx.repo_config
+    round_number = int(ctx.job.payload.get("round", 1))
+    plan = await ctx.approved_plan()
+    checks = await ctx.latest("checks", ok=True)
+    check_results = str((checks.ground_truth or {}).get("check_results", "")) if checks else ""
+    started = time.monotonic()
+    result = await run_reviewer(
+        runtime=ctx.services.runtime,
+        settings=ctx.services.settings,
+        workspace=workspace.path,
+        repo_config=repo_config,
+        task=run.task,
+        plan=plan,
+        diff=await workspace.diff(),
+        check_results=check_results,
+        round_number=round_number,
+        budget=ctx.budget(),
+    )
+    review = result.output
+    ctx.record(
+        "reviewing",
+        review.verdict == "approve",
+        f"{review.verdict}: {review.summary}",
+        attempt=round_number,
+        started=started,
+        result=result,
+    )
+    if review.verdict == "approve":
+        # M5 moves approved runs to PR_OPEN; until GitHub is integrated every run is local.
+        return Change(
+            transitions=[
+                (RunState.DONE, "local run: branch ready; the Reviewer approved and all checks pass")
             ]
         )
-        return verdict, summary
+    if round_number + 1 > 1 + repo_config.budget.max_review_rounds:
+        raise StopRun(
+            RunState.NEEDS_HUMAN,
+            f"review rounds exhausted ({repo_config.budget.max_review_rounds} rounds after the first): "
+            f"the Reviewer still requests changes ({len(review.issues)} issue(s))",
+        )
+    return Change(
+        transitions=[(RunState.CODING, f"the Reviewer requested changes ({len(review.issues)} issue(s))")],
+        next_job=("code", {"round": round_number + 1}),
+    )
+
+
+HANDLERS: dict[JobKind, Callable[[JobContext], Awaitable[Change]]] = {
+    "intake": handle_intake,
+    "plan": handle_plan,
+    "test": handle_test,
+    "code": handle_code,
+    "review": handle_review,
+}
+
+
+# --------------------------------------------------------------------------------------------------
+# Running one job
+# --------------------------------------------------------------------------------------------------
+
+
+async def process_job(store: RunStore, services: Services, job: Job) -> Run:
+    """Run one stage job and persist its outcome atomically. Returns the run afterwards."""
+    run = await store.get_run(job.run_id)
+    log = _log.bind(run_id=run.id, stage=job.kind)
+    if run.state != EXPECTED_STATE[job.kind]:
+        reason = f"stale job: {job.kind} expects {EXPECTED_STATE[job.kind]} but the run is {run.state}"
+        log.warning(reason)
+        return await store.apply(run.id, Change(finish_job=job.id, job_error=reason))
+
+    ctx = JobContext(
+        run=run, job=job, store=store, services=services, spent_before=await store.spent_usd(run.id)
+    )
+    log.info("job started", extra={"job_id": job.id, "payload": job.payload})
+    try:
+        change = await HANDLERS[job.kind](ctx)
+    except StopRun as stop:
+        change = Change(transitions=[(stop.to, stop.reason)])
+    except BudgetExceededError as exc:
+        change = Change(transitions=[(RunState.NEEDS_HUMAN, f"budget exceeded: {exc}")])
+    except (AgentRuntimeError, WorkspaceError, RepoConfigError) as exc:
+        change = Change(transitions=[(RunState.FAILED, f"{type(exc).__name__}: {exc}")])
+    except asyncio.CancelledError:
+        await asyncio.shield(
+            store.interrupt(job.id, run.id, job.kind, "stopped by the operator", results=ctx.results)
+        )
+        raise
+    except Exception as exc:  # a bug: record it on the run, keep the traceback in the log
+        log.exception("job crashed", extra={"job_id": job.id})
+        change = Change(transitions=[(RunState.FAILED, f"internal error: {type(exc).__name__}: {exc}")])
+    change.results = ctx.results + change.results
+    if ctx.new_plan is not None:
+        change.plan = ctx.new_plan
+    change.finish_job = job.id
+    updated = await store.apply(run.id, change)
+    log.info("job finished", extra={"state": updated.state.value, "reason": updated.reason})
+    if updated.state != run.state or change.transitions:
+        services.notify(f"[{run.id}] {updated.state.value}: {updated.reason}")
+    return updated
+
+
+# --------------------------------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------------------------------
+
+
+async def _post_code_checks(checks: CheckRunner, tests: TestResult) -> tuple[Verdict, str]:
+    """Checks 1, 3 and 4 (section 7.4). Returns the verdict and a summary for the Reviewer."""
+    build = await checks.build()
+    if not build.ok:
+        return pass_verdict(build=build, report=None, tests_added=tests.tests_added, static=None), ""
+    report = await checks.tests()
+    first = pass_verdict(build=build, report=report, tests_added=tests.tests_added, static=None)
+    if not first.ok:
+        return first, ""
+    static = await checks.static_checks()
+    verdict = pass_verdict(build=build, report=report, tests_added=tests.tests_added, static=static)
+    summary = "\n".join(
+        [
+            "Build: passed",
+            f"Tests: {report.counts()}",
+            "New tests (all passing): " + ", ".join(t.name for t in tests.tests_added),
+            "Static checks: " + ("passed" if static.ok else "FAILED"),
+        ]
+    )
+    return verdict, summary
 
 
 def _initial_failures(report: TestReport, baseline: TestReport) -> str:
