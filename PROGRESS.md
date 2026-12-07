@@ -7,8 +7,145 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M0: Skeleton | **Done, merged** (PR #1, 2026-12-07; CI green on `main`) |
 | M1: Workspace, policy, commands | **Done, merged** (PR #3, 2026-12-07) |
 | M2: Runtime and Planner (CLI) | **Done, merged** (PR #4, 2026-12-07; real-model smoke test passed) |
-| M3: Tester, Coder, Reviewer and the loop (CLI) | **Built, smoke test passed; awaiting human review** (branch `m3-pipeline`) |
-| M4–M9 | Not started |
+| M3: Tester, Coder, Reviewer and the loop (CLI) | **Done, merged** (PR #5, 2026-12-07; real-model smoke test passed) |
+| M4a: Persistence, state machine, resumable jobs | **Built; awaiting human review** (branch `m4-persistence`) |
+| M4b: Gateway, budgets, kill switch, worker isolation | Not started (after M4a is merged) |
+| M5–M9 | Not started |
+
+---
+
+## M4a: Persistence, state machine, resumable jobs (2026-12-07)
+
+M4 is split in two PRs (approved): **M4a** (this one) adds the database, the state machine, stages as resumable
+jobs and the new CLI commands; agents still get the API key directly. **M4b** adds the LLM gateway, per-run
+tokens, `llm_calls`, global budgets, the kill switch and worker isolation.
+
+### What was built
+- **PostgreSQL 16** via SQLAlchemy 2 (async, asyncpg) and Alembic (`db/`):
+  - Tables: `runs`, `run_events`, `stage_results`, `plans`, `settings`, `jobs` (migration `0001`).
+  - `run_events` is **append-only**: a trigger rejects UPDATE and DELETE.
+  - `runs.state` has a CHECK constraint with the valid states.
+  - Run numbers (`R-NNNN`) come from the database, under an advisory lock. They start above any run folders
+    left by the M2/M3 CLI.
+  - Local database: `docker/compose.dev.yml` (bound to 127.0.0.1:5433, no password, dev only).
+    `REZERV_DATABASE_URL` sets another one.
+- **State machine** (`statemachine.py`): all allowed transitions are in one table (§5). Any other transition
+  raises `InvalidTransitionError`. Every transition is written to `run_events` with actor and reason.
+- **Job queue** (`jobs` table, our own; no new service):
+  - Workers claim jobs with `FOR UPDATE SKIP LOCKED`.
+  - A partial unique index allows at most one queued or running job per run.
+- **Stages as jobs** (`pipeline.py`): `intake`, `plan`, `test`, `code n`, `review n`.
+  - Each job reads what it needs from the database and the run's workspace.
+  - Each job ends with **one atomic change**: stage results, plan, transitions and the next job, all in one
+    transaction.
+  - Nothing waits in memory. A run can sit at `AWAITING_APPROVAL` for days and continue in a new process.
+  - The M3 behaviour is unchanged: baseline, fail-first with one retry, guard, rounds, early stop, remaining
+    budget per agent, and structured hand-offs.
+  - Errors:
+    - budget, early stop, rounds exhausted or guard → `NEEDS_HUMAN`;
+    - agent, workspace or repo-config errors → `FAILED`;
+    - an unexpected exception → `FAILED` with "internal error", traceback in the log; the runner keeps going.
+  - A job whose run is no longer in the expected state is marked failed and ignored.
+- **Job runner** (`jobs.py`):
+  - `serve` loop: at start it recovers jobs left `running` by a dead process (older than
+    `jobs.stale_after_seconds`, default 3 h); those runs go to `NEEDS_HUMAN`.
+  - `run_until_idle` and `drive`, used by the interactive commands.
+- **Interruption**: Ctrl-C during a stage records the stage as interrupted, fails the job and moves the run to
+  `NEEDS_HUMAN` ("the workspace may contain partial changes"). Ctrl-C at the approval prompt leaves the run
+  waiting.
+- **CLI**:
+
+  | Command | What it does |
+  |---|---|
+  | `db upgrade` | Apply migrations (safe to repeat). |
+  | `submit --repo … --task-file …` | Queue a task. |
+  | `serve` | Run queued jobs. Ctrl-C once: finish the current stage; twice: interrupt it. |
+  | `run --repo … --task-file …` | As in M3 (approval in the terminal), now through the database. |
+  | `resume R-x` | Continue a run here: ask for approval if it is waiting, run its queued stages. |
+  | `runs` | Recent runs with state and cost. |
+  | `show R-x` | Summary, state history, stage results and, if waiting, the plan. |
+  | `approve R-x` / `revise R-x --feedback …` / `stop R-x` | Answer a plan from any terminal. |
+
+  If the database cannot be reached, commands say so (password hidden) and print how to start the local one.
+  `run`/`resume` still save `var/runs/R-NNNN/run.json` and `plan.md` when a run stops.
+- `reporting.py`: summary, history and `run.json` built from the database.
+- `store.decide` refuses any decision unless the run is `AWAITING_APPROVAL`. This bug was found by a test
+  during M4a and fixed.
+
+### How to run
+```bash
+docker compose -f docker/compose.dev.yml up -d --wait
+uv run rezerv-agents db upgrade
+export ANTHROPIC_API_KEY=...            # still needed by agents until M4b
+uv run rezerv-agents run --repo <repo> --task-file task.md --type bug     # all in one terminal
+# or, split across terminals:
+uv run rezerv-agents serve
+uv run rezerv-agents submit --repo <repo> --task-file task.md --type bug
+uv run rezerv-agents show R-0001 && uv run rezerv-agents approve R-0001
+```
+
+### Tests (599 total, all passing; no network)
+- Database tests use a throwaway `postgres:16` container (testcontainers). Without Docker they are skipped,
+  but in CI `REZERV_REQUIRE_DOCKER=1` makes them fail instead (added to `ci.yml`).
+- **M4 done-when, part 1** (`test_jobs.py::test_run_survives_a_restart_at_plan_approval`):
+  1. Process 1 runs to `AWAITING_APPROVAL` and its engine is disposed.
+  2. Process 2 has a new engine, store, runtime and checks. It approves and runs the run to `DONE` using the
+     baseline and plan recorded by process 1.
+  3. The full event history is checked.
+- All 22 M3 pipeline tests now run through the store and job runner. The real-`dotnet` integration tests do too.
+- Jobs:
+  - revise from another process;
+  - Ctrl-C mid-stage → `NEEDS_HUMAN` with nothing left running;
+  - a dead worker's job is recovered, a recent one is left alone;
+  - a stale job is dropped;
+  - a crash in a stage → `FAILED` with the runner alive;
+  - `serve` processes the queue and stops.
+- Store:
+  - sequential and concurrent run numbers;
+  - an invalid transition rolls back the whole change;
+  - terminal runs cannot move;
+  - unknown run fields are refused;
+  - approve/revise/stop are refused outside `AWAITING_APPROVAL`;
+  - approve without a plan is refused;
+  - approval records who approved and queues the Tester;
+  - only one of 5 concurrent workers gets a job;
+  - `run_after` is respected.
+- Schema:
+  - migrations match the models;
+  - `run_events` is append-only;
+  - invalid states are rejected;
+  - one active job per run.
+- State machine: the happy path, the escapes, terminal states never move, shortcuts refused (skipping
+  approval, intake or review).
+- CLI: `submit` → `resume` (stops at the prompt) → `show` → `approve` → `resume` → `DONE` → `runs`; then
+  `revise` and `stop`, an unknown run, and an unreachable database (password not printed).
+
+### Verified locally
+- ruff, mypy `--strict` and pytest all pass, with Docker present (0 skipped).
+- The real CLI against `compose.dev.yml`:
+  - `db upgrade` run twice;
+  - `submit` a manual-only task;
+  - `approve` refused in `RECEIVED`;
+  - `serve` picked the job up (→ `MANUAL_ONLY`) and stopped cleanly on Ctrl-C;
+  - `show` printed the history.
+
+  No model was called; the scratch database was removed afterwards.
+
+### Assumptions and decisions (please review)
+- **A plan that touches manual-only paths now ends in `NEEDS_HUMAN`**, not `MANUAL_ONLY` as in M3, because §5
+  allows `MANUAL_ONLY` only from `INTAKE`. The plan is saved so the engineer can read it.
+- Intake loads `.agents/config.yaml` from the source repo, as M3 did. Later stages load it from the run's
+  workspace, which has the same commit.
+- The context step is not built yet (M9). The run passes through `CONTEXT` to `PLANNING` straight away, so the
+  history already has the right shape.
+- `stale_after_seconds` defaults to 3 h, longer than any stage should take. If it is too short, a slow but live
+  stage could be recovered by another `serve` process.
+- The approver's name is the OS user name, until Asana/GitHub identities arrive (M5/M6).
+- A local run ends `REVIEWING → DONE` (approved for M4 until PRs exist in M5).
+
+### Open questions
+- Still open from M3: should a Coder round started because **checks failed** count against
+  `max_review_rounds`? Today every Coder round counts (at most `1 + max_review_rounds` rounds), as in M3.
 
 ---
 

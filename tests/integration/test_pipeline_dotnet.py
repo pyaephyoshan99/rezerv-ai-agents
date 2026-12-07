@@ -9,24 +9,31 @@ with commits on the local agent branch.
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from rezerv_agents.checks import RESULTS_DIR, RepoCheckRunner
-from rezerv_agents.config import AgentRole, CommandSettings, GitSettings, Settings
+from rezerv_agents.config import AgentRole, CommandSettings, GitSettings
+from rezerv_agents.db.store import RunStore
 from rezerv_agents.domain.repo_config import load_repo_config
-from rezerv_agents.domain.run import RunReport
-from rezerv_agents.pipeline import ApprovalDecision, Pipeline
+from rezerv_agents.domain.task import Task
+from rezerv_agents.jobs import JobRunner
+from rezerv_agents.pipeline import Services
 from rezerv_agents.runtime.fake import FakeRuntime, ScriptedAttempt, ScriptedToolCall
 from rezerv_agents.workspace import Workspace
 from tests.unit.test_pipeline import (
+    APPROVE,
     NEW_TEST,
     TASK,
     TEST_CODE,
     TEST_FILE,
+    Outcome,
     ScriptedApprover,
+    git_log,
+    outcome_of,
+    settings_for,
     step_coder,
     step_planner,
     step_reviewer,
@@ -64,15 +71,31 @@ def checks_for(ws: Workspace) -> RepoCheckRunner:
     )
 
 
-async def run_pipeline(ws: Workspace, script: list[ScriptedAttempt]) -> tuple[RunReport, FakeRuntime]:
+async def run_pipeline(
+    db: AsyncEngine, source_repo: Path, tmp_path: Path, script: list[ScriptedAttempt], task: Task = TASK
+) -> tuple[Outcome, FakeRuntime]:
+    """Submit ``task`` and run it through the job runner with real dotnet checks in the run's workspace."""
     fake = FakeRuntime(script)
-    pipeline = Pipeline(
+    settings = settings_for(tmp_path)
+    services = Services(
+        settings=settings,
         runtime=fake,
-        settings=Settings(),
-        checks=checks_for(ws),
-        approve=ScriptedApprover(ApprovalDecision(action="approve")),
+        checks_factory=lambda path, config, s: RepoCheckRunner(
+            workspace=path, repo_config=config, command_settings=CommandSettings()
+        ),
     )
-    return await pipeline.run(ws, load_repo_config(ws.path), TASK), fake
+    store = RunStore(db)
+    run = await store.create_run(task=task, repo=str(source_repo), created_by="tester")
+    await JobRunner(store, services).drive(run.id, ScriptedApprover(APPROVE), actor="engineer")
+    return await outcome_of(store, run.id, settings), fake
+
+
+RunArgs = tuple[AsyncEngine, Path, Path]
+
+
+@pytest.fixture
+def env(db: AsyncEngine, source_repo: Path, tmp_path: Path) -> RunArgs:
+    return db, source_repo, tmp_path
 
 
 async def test_repo_check_runner_on_the_base_branch(ws: Workspace) -> None:
@@ -89,7 +112,7 @@ async def test_repo_check_runner_on_the_base_branch(ws: Workspace) -> None:
     assert (await checks.static_checks()).ok
 
 
-async def test_real_fail_first_rejects_a_passing_test_then_accepts_the_retry(ws: Workspace) -> None:
+async def test_real_fail_first_rejects_a_passing_test_then_accepts_the_retry(env: RunArgs) -> None:
     """Spec M3 done-when, on real dotnet: a test that passes before the fix is rejected; the fix lands."""
     script = [
         step_planner(),
@@ -98,10 +121,10 @@ async def test_real_fail_first_rejects_a_passing_test_then_accepts_the_retry(ws:
         step_coder(),
         step_reviewer(),
     ]
-    report, fake = await run_pipeline(ws, script)
+    report, fake = await run_pipeline(*env, script)
 
     assert report.outcome == "done", report.reason
-    fail_first = [(s.round, s.ok, s.summary) for s in report.stages if s.stage == "fail_first"]
+    fail_first = [(s.attempt, s.ok, s.summary) for s in report.stages if s.stage == "fail_first"]
     assert fail_first[0][:2] == (1, False)
     assert "does not reproduce the requirement/bug" in fail_first[0][2]
     assert NEW_TEST in fail_first[0][2]
@@ -113,18 +136,16 @@ async def test_real_fail_first_rejects_a_passing_test_then_accepts_the_retry(ws:
     assert "Tests: 5 tests: 5 passed, 0 failed, 0 skipped" in reviewer_input
     assert "Static checks: passed" in reviewer_input
 
-    log = subprocess.run(
-        ["git", "log", "--format=%s", f"{ws.base_sha}..HEAD"], cwd=ws.path, capture_output=True, text=True
-    ).stdout.splitlines()
-    assert log == [
+    assert git_log(report.ws) == [
         "[agent:coder] R-0001: roll end over midnight",
         "[agent:tester] R-0001: add tests for AC1, AC2",
     ]
     # the branch really is green
-    assert (await checks_for(ws).tests()).ok
+    assert report.ws is not None
+    assert (await checks_for(report.ws).tests()).ok
 
 
-async def test_real_bug_test_that_does_not_compile_is_rejected(ws: Workspace) -> None:
+async def test_real_bug_test_that_does_not_compile_is_rejected(env: RunArgs) -> None:
     bad = step_tester(code=NOT_COMPILING_TEST_CODE)
     bad = bad.model_copy(
         update={
@@ -135,7 +156,7 @@ async def test_real_bug_test_that_does_not_compile_is_rejected(ws: Workspace) ->
             ]
         }
     )
-    report, _ = await run_pipeline(ws, [step_planner(), bad, bad])
+    report, _ = await run_pipeline(*env, [step_planner(), bad, bad])
     assert report.outcome == "needs_human"
     assert "a bug reproduction must compile" in report.reason
     assert report.commits == []
@@ -158,7 +179,7 @@ public class HoursTests
 """
 
 
-async def test_real_feature_test_that_does_not_compile_yet_is_accepted(ws: Workspace) -> None:
+async def test_real_feature_test_that_does_not_compile_yet_is_accepted(env: RunArgs) -> None:
     """Approved M3 rule: for features, compile errors only in the Tester's files count as failing tests."""
     path = "tests/Rezerv.Sample.Tests/Reservations/HoursTests.cs"
     feature_tester = ScriptedAttempt(
@@ -181,21 +202,13 @@ async def test_real_feature_test_that_does_not_compile_yet_is_accepted(ws: Works
         },
     )
     feature = TASK.model_copy(update={"task_type": "feature", "title": "Expose hours"})
-    fake = FakeRuntime(
-        [
-            step_planner(bug=False),
-            feature_tester,
-            step_coder(calls=[add_hours], summary="add Hours"),
-            step_reviewer(),
-        ]
-    )
-    pipeline = Pipeline(
-        runtime=fake,
-        settings=Settings(),
-        checks=checks_for(ws),
-        approve=ScriptedApprover(ApprovalDecision(action="approve")),
-    )
-    report = await pipeline.run(ws, load_repo_config(ws.path), feature)
+    script = [
+        step_planner(bug=False),
+        feature_tester,
+        step_coder(calls=[add_hours], summary="add Hours"),
+        step_reviewer(),
+    ]
+    report, fake = await run_pipeline(*env, script, feature)
 
     assert report.outcome == "done", report.reason
     fail_first = next(s for s in report.stages if s.stage == "fail_first")

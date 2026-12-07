@@ -99,3 +99,54 @@ def make_plan_dict(*, bug: bool = False) -> dict[str, object]:
 @pytest.fixture
 def plan_dict() -> dict[str, object]:
     return make_plan_dict()
+
+
+# ---------------------------------------------------------------- PostgreSQL (testcontainers)
+
+
+def _docker_available() -> bool:
+    import shutil
+    import subprocess
+
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+@pytest.fixture(scope="session")
+def pg_url() -> object:
+    """A migrated PostgreSQL 16 database in a throwaway container, shared by the test session.
+
+    Skipped when Docker is not available, unless ``REZERV_REQUIRE_DOCKER=1`` (set in CI), which makes it fail.
+    """
+    import os
+
+    if not _docker_available():
+        if os.environ.get("REZERV_REQUIRE_DOCKER") == "1":
+            pytest.fail("Docker is required (REZERV_REQUIRE_DOCKER=1) but not available")
+        pytest.skip("Docker not available: database tests skipped")
+
+    from testcontainers.community.postgres import PostgresContainer
+
+    from rezerv_agents.db.migrate import upgrade
+
+    with PostgresContainer("postgres:16", driver="asyncpg") as container:
+        url = container.get_connection_url()
+        upgrade(url)
+        yield url
+
+
+@pytest.fixture
+async def db(pg_url: str) -> object:
+    """Engine on the session database; every table is emptied before each test."""
+    from sqlalchemy import text
+
+    from rezerv_agents.db.engine import make_engine
+
+    engine = make_engine(pg_url)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("TRUNCATE jobs, plans, stage_results, run_events, settings, runs RESTART IDENTITY CASCADE")
+        )
+    yield engine
+    await engine.dispose()

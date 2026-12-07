@@ -26,6 +26,10 @@ jobs:
       - name: Mypy
         run: uv run mypy src/
       - name: Pytest
+        # Database tests use a throwaway PostgreSQL container (Docker is on ubuntu runners); in CI they must
+        # run, not skip.
+        env:
+          REZERV_REQUIRE_DOCKER: "1"
         run: uv run pytest
       - name: CLI smoke test
         run: uv run rezerv-agents --help
