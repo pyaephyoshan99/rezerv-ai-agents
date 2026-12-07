@@ -124,6 +124,18 @@ async def _git(args: list[str], *, cwd: Path, git: GitSettings) -> str:
     return out.decode("utf-8", "replace")
 
 
+# Never committed from a workspace, even if the target repo's .gitignore misses them.
+LOCAL_EXCLUDES = ("bin/", "obj/", "TestResults/", ".rezerv-results/")
+
+
+def _exclude_build_output(path: Path) -> None:
+    exclude = path / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    lines = "".join(f"{entry}\n" for entry in LOCAL_EXCLUDES)
+    exclude.write_text(existing.rstrip("\n") + ("\n" if existing.strip() else "") + lines, encoding="utf-8")
+
+
 class Workspace:
     """An isolated checkout for one run.
 
@@ -170,6 +182,7 @@ class Workspace:
             base_sha = (await _git(["rev-parse", "HEAD"], cwd=path, git=git)).strip()
             branch = branch_name(run_id, title)
             await _git(["checkout", "-q", "-b", branch], cwd=path, git=git)
+            _exclude_build_output(path)
         except Exception:
             shutil.rmtree(path, ignore_errors=True)
             raise
@@ -201,10 +214,12 @@ class Workspace:
             "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", self.base_sha
         )
 
-    async def changed_files(self) -> list[ChangedFile]:
-        """Files added, modified, deleted or renamed relative to ``base_sha``."""
+    async def changed_files(self, since: str | None = None) -> list[ChangedFile]:
+        """Files added, modified, deleted or renamed relative to ``since`` (default ``base_sha``)."""
         await self._stage_all()
-        out = await self._run("diff", "--cached", "--name-status", "-z", "--no-renames", self.base_sha)
+        out = await self._run(
+            "diff", "--cached", "--name-status", "-z", "--no-renames", since or self.base_sha
+        )
         fields = [f for f in out.split("\0") if f]
         changes: list[ChangedFile] = []
         for status, path in zip(fields[::2], fields[1::2], strict=True):

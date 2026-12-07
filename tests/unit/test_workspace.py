@@ -279,3 +279,27 @@ async def test_remove_deletes_workspace(source_repo: Path, tmp_path: Path) -> No
     ws = await make_ws(source_repo, tmp_path)
     await ws.remove()
     assert not ws.path.exists()
+
+
+async def test_changed_files_since_a_commit(source_repo: Path, tmp_path: Path) -> None:
+    ws = await make_ws(source_repo, tmp_path)
+    (ws.path / TEST_FILE).write_text("// tests")
+    first = await ws.commit(AgentRole.TESTER, "tests")
+    assert first is not None
+    (ws.path / SRC_FILE).write_text("// code")
+    assert [c.path for c in await ws.changed_files()] == [SRC_FILE, TEST_FILE]
+    assert await ws.changed_files(since=first) == [ChangedFile(path=SRC_FILE, status="modified")]
+
+
+async def test_build_output_is_never_committed(source_repo: Path, tmp_path: Path) -> None:
+    # Even if the target repo's .gitignore forgot them, build output and check results stay out of commits.
+    (source_repo / ".gitignore").unlink()
+    git(source_repo, "add", "-A")
+    git(source_repo, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "no ignore")
+    ws = await make_ws(source_repo, tmp_path)
+    for rel in ("src/Rezerv.Sample/bin/x.dll", "src/Rezerv.Sample/obj/y.json", ".rezerv-results/a/r.trx",
+                "tests/Rezerv.Sample.Tests/TestResults/z.trx"):  # fmt: skip
+        (ws.path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws.path / rel).write_text("artifact")
+    assert await ws.changed_files() == []
+    assert await ws.commit(AgentRole.CODER, "nothing") is None

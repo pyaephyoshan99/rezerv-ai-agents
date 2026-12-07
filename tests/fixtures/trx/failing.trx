@@ -1,0 +1,93 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="4831649f-96ab-40a9-898a-c74b9db8d725" name="@worker 2026-12-07 15:35:52" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-07T15:35:52.9072700+07:00" queuing="2026-12-07T15:35:52.9072700+07:00" start="2026-12-07T15:35:52.5887410+07:00" finish="2026-12-07T15:35:52.9099910+07:00" />
+  <TestSettings name="default" id="226dae07-a204-4f91-9909-ac64a7cead89">
+    <Deployment runDeploymentRoot="_worker_2026-12-07_15_35_52" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="1903c5b7-d109-4e1f-a668-d6dfe4b34d58" testId="fe4889f1-2aa0-f478-183e-c12308ca1456" testName="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Touching_windows_do_not_overlap" computerName="worker" duration="00:00:00.0000867" startTime="2026-12-07T15:35:52.8613680+07:00" endTime="2026-12-07T15:35:52.8613680+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1903c5b7-d109-4e1f-a668-d6dfe4b34d58" />
+    <UnitTestResult executionId="96b50e70-0395-48a5-ba93-842278814475" testId="b71f3878-d70f-89ba-1348-3e61f244b0f9" testName="Rezerv.Sample.Tests.Reservations.MidnightTests.Theory_case(x: 2)" computerName="worker" duration="00:00:00.0000662" startTime="2026-12-07T15:35:52.8611880+07:00" endTime="2026-12-07T15:35:52.8611880+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="96b50e70-0395-48a5-ba93-842278814475" />
+    <UnitTestResult executionId="d6cba75a-9966-47ec-b864-4fc5b159c7b8" testId="96027a8e-1fe2-295c-d43c-478271bfd21a" testName="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Overlapping_windows_overlap" computerName="worker" duration="00:00:00.0022360" startTime="2026-12-07T15:35:52.8607470+07:00" endTime="2026-12-07T15:35:52.8607470+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d6cba75a-9966-47ec-b864-4fc5b159c7b8" />
+    <UnitTestResult executionId="0e2840fb-9fd3-4733-83c7-2dc0e8215a6a" testId="0a88dcc5-5e41-b33f-1e2d-c09377f002a0" testName="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Duration_is_end_minus_start" computerName="worker" duration="00:00:00.0014321" startTime="2026-12-07T15:35:52.8613080+07:00" endTime="2026-12-07T15:35:52.8613080+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="0e2840fb-9fd3-4733-83c7-2dc0e8215a6a" />
+    <UnitTestResult executionId="9840bd0a-71e2-4cf3-917d-6e86663f3f09" testId="513e4c23-e0f3-9686-aa3e-403cea7c4ad4" testName="Rezerv.Sample.Tests.Reservations.MidnightTests.Crossing_midnight_is_accepted" computerName="worker" duration="00:00:00.0004342" startTime="2026-12-07T15:35:52.8642460+07:00" endTime="2026-12-07T15:35:52.8642460+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9840bd0a-71e2-4cf3-917d-6e86663f3f09">
+      <Output>
+        <ErrorInfo>
+          <Message>System.ArgumentException : End must be after start. (Parameter 'end')</Message>
+          <StackTrace>   at Rezerv.Sample.Reservations.ReservationWindow..ctor(DateTime start, DateTime end) in /work/R-0001/src/Rezerv.Sample/Reservations/ReservationWindow.cs:line 12
+   at Rezerv.Sample.Reservations.ReservationWindow.FromLocalTimes(DateOnly date, TimeOnly start, TimeOnly end) in /work/R-0001/src/Rezerv.Sample/Reservations/ReservationWindow.cs:line 30
+   at Rezerv.Sample.Tests.Reservations.MidnightTests.Crossing_midnight_is_accepted() in /work/R-0001/tests/Rezerv.Sample.Tests/Reservations/MidnightTests.cs:line 8
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="84975a96-1136-49e8-8b89-deeb628eeac3" testId="0406db00-92b1-8c3d-3301-fee3e1644bd8" testName="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.End_before_start_is_rejected" computerName="worker" duration="00:00:00.0002957" startTime="2026-12-07T15:35:52.8612880+07:00" endTime="2026-12-07T15:35:52.8612880+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="84975a96-1136-49e8-8b89-deeb628eeac3" />
+    <UnitTestResult executionId="7537a602-38b6-40d8-a862-be4a2718b9e2" testId="ef9b7d4b-8788-9b84-3da7-3c00116a1182" testName="Rezerv.Sample.Tests.Reservations.MidnightTests.Theory_case(x: 1)" computerName="worker" duration="00:00:00.0022461" startTime="2026-12-07T15:35:52.8597450+07:00" endTime="2026-12-07T15:35:52.8597520+07:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7537a602-38b6-40d8-a862-be4a2718b9e2" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.End_before_start_is_rejected" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="0406db00-92b1-8c3d-3301-fee3e1644bd8">
+      <Execution id="84975a96-1136-49e8-8b89-deeb628eeac3" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.ReservationWindowTests" name="End_before_start_is_rejected" />
+    </UnitTest>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Duration_is_end_minus_start" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="0a88dcc5-5e41-b33f-1e2d-c09377f002a0">
+      <Execution id="0e2840fb-9fd3-4733-83c7-2dc0e8215a6a" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.ReservationWindowTests" name="Duration_is_end_minus_start" />
+    </UnitTest>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.MidnightTests.Crossing_midnight_is_accepted" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="513e4c23-e0f3-9686-aa3e-403cea7c4ad4">
+      <Execution id="9840bd0a-71e2-4cf3-917d-6e86663f3f09" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.MidnightTests" name="Crossing_midnight_is_accepted" />
+    </UnitTest>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.MidnightTests.Theory_case(x: 1)" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="ef9b7d4b-8788-9b84-3da7-3c00116a1182">
+      <Execution id="7537a602-38b6-40d8-a862-be4a2718b9e2" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.MidnightTests" name="Theory_case" />
+    </UnitTest>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Overlapping_windows_overlap" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="96027a8e-1fe2-295c-d43c-478271bfd21a">
+      <Execution id="d6cba75a-9966-47ec-b864-4fc5b159c7b8" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.ReservationWindowTests" name="Overlapping_windows_overlap" />
+    </UnitTest>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Touching_windows_do_not_overlap" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="fe4889f1-2aa0-f478-183e-c12308ca1456">
+      <Execution id="1903c5b7-d109-4e1f-a668-d6dfe4b34d58" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.ReservationWindowTests" name="Touching_windows_do_not_overlap" />
+    </UnitTest>
+    <UnitTest name="Rezerv.Sample.Tests.Reservations.MidnightTests.Theory_case(x: 2)" storage="/work/R-0001/tests/rezerv.sample.tests/bin/debug/net8.0/rezerv.sample.tests.dll" id="b71f3878-d70f-89ba-1348-3e61f244b0f9">
+      <Execution id="96b50e70-0395-48a5-ba93-842278814475" />
+      <TestMethod codeBase="/work/R-0001/tests/Rezerv.Sample.Tests/bin/Debug/net8.0/Rezerv.Sample.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="Rezerv.Sample.Tests.Reservations.MidnightTests" name="Theory_case" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="fe4889f1-2aa0-f478-183e-c12308ca1456" executionId="1903c5b7-d109-4e1f-a668-d6dfe4b34d58" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b71f3878-d70f-89ba-1348-3e61f244b0f9" executionId="96b50e70-0395-48a5-ba93-842278814475" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="96027a8e-1fe2-295c-d43c-478271bfd21a" executionId="d6cba75a-9966-47ec-b864-4fc5b159c7b8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0a88dcc5-5e41-b33f-1e2d-c09377f002a0" executionId="0e2840fb-9fd3-4733-83c7-2dc0e8215a6a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="513e4c23-e0f3-9686-aa3e-403cea7c4ad4" executionId="9840bd0a-71e2-4cf3-917d-6e86663f3f09" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0406db00-92b1-8c3d-3301-fee3e1644bd8" executionId="84975a96-1136-49e8-8b89-deeb628eeac3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ef9b7d4b-8788-9b84-3da7-3c00116a1182" executionId="7537a602-38b6-40d8-a862-be4a2718b9e2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="Results Not in a List" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="All Loaded Results" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="7" executed="7" passed="6" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.8.2+699d445a1a (64-bit .NET 8.0.20)
+[xUnit.net 00:00:00.02]   Discovering: Rezerv.Sample.Tests
+[xUnit.net 00:00:00.04]   Discovered:  Rezerv.Sample.Tests
+[xUnit.net 00:00:00.04]   Starting:    Rezerv.Sample.Tests
+[xUnit.net 00:00:00.07]       System.ArgumentException : End must be after start. (Parameter 'end')
+[xUnit.net 00:00:00.07]       Stack Trace:
+[xUnit.net 00:00:00.07]         /work/R-0001/src/Rezerv.Sample/Reservations/ReservationWindow.cs(12,0): at Rezerv.Sample.Reservations.ReservationWindow..ctor(DateTime start, DateTime end)
+[xUnit.net 00:00:00.07]         /work/R-0001/src/Rezerv.Sample/Reservations/ReservationWindow.cs(30,0): at Rezerv.Sample.Reservations.ReservationWindow.FromLocalTimes(DateOnly date, TimeOnly start, TimeOnly end)
+[xUnit.net 00:00:00.07]         /work/R-0001/tests/Rezerv.Sample.Tests/Reservations/MidnightTests.cs(8,0): at Rezerv.Sample.Tests.Reservations.MidnightTests.Crossing_midnight_is_accepted()
+[xUnit.net 00:00:00.07]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+[xUnit.net 00:00:00.07]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.07]   Finished:    Rezerv.Sample.Tests
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="worker" outcome="Error" timestamp="2026-12-07T15:35:52.8638410+07:00">
+        <Text>[xUnit.net 00:00:00.07]     Rezerv.Sample.Tests.Reservations.MidnightTests.Crossing_midnight_is_accepted [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

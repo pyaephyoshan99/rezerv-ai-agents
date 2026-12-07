@@ -14,11 +14,15 @@ import typer
 
 from rezerv_agents import __version__
 from rezerv_agents.agents.planner import render_plan_markdown, run_planner
+from rezerv_agents.checks import CheckRunner, RepoCheckRunner
 from rezerv_agents.config import ConfigFileError, Settings, load_settings
-from rezerv_agents.domain.repo_config import RepoConfigError, config_path, load_repo_config
-from rezerv_agents.domain.task import task_from_markdown
+from rezerv_agents.domain.plan import Plan
+from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, config_path, load_repo_config
+from rezerv_agents.domain.run import RunReport
+from rezerv_agents.domain.task import Task, TaskType, task_from_markdown
 from rezerv_agents.logs import configure_logging
-from rezerv_agents.runtime.base import AgentRuntime, AgentRuntimeError
+from rezerv_agents.pipeline import ApprovalDecision, Pipeline
+from rezerv_agents.runtime.base import AgentRuntime, AgentRuntimeError, Usage
 from rezerv_agents.workspace import Workspace, WorkspaceError, next_run_id
 
 app = typer.Typer(
@@ -49,10 +53,15 @@ def default_runtime_factory(settings: Settings) -> AgentRuntime:
     )
 
 
+def default_checks_factory(workspace: Path, repo_config: RepoConfig, settings: Settings) -> CheckRunner:
+    return RepoCheckRunner(workspace=workspace, repo_config=repo_config, command_settings=settings.commands)
+
+
 @dataclass
 class AppContext:
     settings: Settings
     runtime_factory: Callable[[Settings], AgentRuntime] = default_runtime_factory
+    checks_factory: Callable[[Path, RepoConfig, Settings], CheckRunner] = default_checks_factory
 
 
 @app.callback()
@@ -115,30 +124,41 @@ def validate_config(repo: RepoOption) -> None:
     )
 
 
+TaskFileOption = Annotated[
+    Path,
+    typer.Option("--task-file", help="Markdown file describing the task.", exists=True, dir_okay=False),
+]
+TaskTypeOption = Annotated[Literal["bug", "feature", "chore"], typer.Option("--type", help="Task type.")]
+TitleOption = Annotated[str | None, typer.Option("--title", help="Task title (default: first # heading).")]
+
+
+def _load_task(task_file: Path, task_type: TaskType, title: str | None) -> Task:
+    text = task_file.read_text(encoding="utf-8")
+    task = task_from_markdown(text, task_type=task_type, fallback_title=title or task_file.stem)
+    return task.model_copy(update={"title": title}) if title else task
+
+
+def _usage_line(usage: Usage) -> str:
+    return (
+        f"input {usage.input_tokens} (cache write {usage.cache_write_tokens}, "
+        f"cache read {usage.cache_read_tokens}) / output {usage.output_tokens} tokens"
+    )
+
+
 @app.command()
 def plan(
     ctx: typer.Context,
     repo: RepoOption,
-    task_file: Annotated[
-        Path,
-        typer.Option("--task-file", help="Markdown file describing the task.", exists=True, dir_okay=False),
-    ],
-    task_type: Annotated[
-        Literal["bug", "feature", "chore"], typer.Option("--type", help="Task type.")
-    ] = "feature",
-    title: Annotated[
-        str | None, typer.Option("--title", help="Task title (default: first # heading).")
-    ] = None,
+    task_file: TaskFileOption,
+    task_type: TaskTypeOption = "feature",
+    title: TitleOption = None,
 ) -> None:
     """Run the Planner on a task and print the plan as Markdown (JSON is saved under var/runs/)."""
     app_ctx: AppContext = ctx.obj
     settings = app_ctx.settings
     try:
         repo_config = load_repo_config(repo)
-        text = task_file.read_text(encoding="utf-8")
-        task = task_from_markdown(text, task_type=task_type, fallback_title=title or task_file.stem)
-        if title:
-            task = task.model_copy(update={"title": title})
+        task = _load_task(task_file, task_type, title)
         runtime = app_ctx.runtime_factory(settings)
         run_id = next_run_id(settings.workspaces_dir, settings.runs_dir)
         workspace = asyncio.run(
@@ -187,10 +207,105 @@ def plan(
     typer.echo(markdown)
     typer.echo(
         f"[{run_id}] plan saved to {out_dir / 'plan.json'} | cost ${result.cost_usd:.4f} | "
-        f"{result.turns} turns | {result.attempts} attempt(s) | input {result.usage.input_tokens} "
-        f"(cache read {result.usage.cache_read_tokens}) / output {result.usage.output_tokens} tokens",
+        f"{result.turns} turns | {result.attempts} attempt(s) | {_usage_line(result.usage)}",
         err=True,
     )
+
+
+EXIT_CODES = {"done": 0, "cancelled": 0, "failed": 1, "needs_human": 3, "manual_only": 3}
+
+
+async def _terminal_approver(plan: Plan, markdown: str) -> ApprovalDecision:
+    typer.echo(markdown)
+    answer = typer.prompt("Approve? [y/N/revise]", default="N", show_default=False).strip().lower()
+    if answer in ("y", "yes"):
+        return ApprovalDecision(action="approve")
+    if answer in ("r", "revise"):
+        feedback = typer.prompt("What should the planner change?").strip()
+        return ApprovalDecision(action="revise", feedback=feedback)
+    return ApprovalDecision(action="stop")
+
+
+@app.command()
+def run(
+    ctx: typer.Context,
+    repo: RepoOption,
+    task_file: TaskFileOption,
+    task_type: TaskTypeOption = "feature",
+    title: TitleOption = None,
+) -> None:
+    """Plan, ask for approval, then write tests, code and review. Leaves a local agent/* branch (no push).
+
+    Exit code: 0 done or cancelled, 1 failed, 3 needs a human (manual-only, checks or review not passing).
+    """
+    app_ctx: AppContext = ctx.obj
+    settings = app_ctx.settings
+    try:
+        repo_config = load_repo_config(repo)
+        task = _load_task(task_file, task_type, title)
+        runtime = app_ctx.runtime_factory(settings)
+        run_id = next_run_id(settings.workspaces_dir, settings.runs_dir)
+
+        async def main() -> RunReport:
+            workspace = await Workspace.create(
+                source=str(repo),
+                run_id=run_id,
+                title=task.title,
+                base_branch=repo_config.base_branch,
+                workspaces_dir=settings.workspaces_dir,
+                git=settings.git,
+            )
+            pipeline = Pipeline(
+                runtime=runtime,
+                settings=settings,
+                checks=app_ctx.checks_factory(workspace.path, repo_config, settings),
+                approve=_terminal_approver,
+                notify=lambda message: typer.echo(message, err=True),
+            )
+            return await pipeline.run(workspace, repo_config, task)
+
+        report = asyncio.run(main())
+    except (RepoConfigError, WorkspaceError, MissingCredentialsError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    out_dir = settings.runs_dir / run_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    record = report.model_dump(mode="json") | {
+        "cost_usd": report.cost_usd,
+        "cost_by_stage": report.cost_by_stage(),
+        "usage": report.usage.model_dump(),
+        "models": settings.models.model_dump(),
+    }
+    (out_dir / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if report.plan is not None:
+        plan_md = render_plan_markdown(report.plan, title=task.title)
+        (out_dir / "plan.md").write_text(plan_md, encoding="utf-8")
+    typer.echo(_render_summary(report, out_dir))
+    raise typer.Exit(code=EXIT_CODES.get(report.outcome, 1))
+
+
+def _render_summary(report: RunReport, out_dir: Path) -> str:
+    by_stage = ", ".join(f"{stage} ${cost:.4f}" for stage, cost in report.cost_by_stage().items())
+    lines = [
+        "",
+        f"Run {report.run_id}: {report.outcome.upper()}: {report.reason}",
+        f"Branch: {report.branch} (local only, nothing pushed)",
+        f"Workspace: {report.workspace}",
+    ]
+    if report.commits:
+        lines.append("Commits: " + ", ".join(sha[:10] for sha in report.commits))
+        lines.append(f"See the change: git -C {report.workspace} diff {report.base_sha[:10]}")
+    if report.tests is not None:
+        lines.append("Tests added: " + ", ".join(t.name for t in report.tests.tests_added))
+    if report.review is not None:
+        lines.append(f"Review: {report.review.verdict}: {report.review.summary}")
+        for issue in report.review.issues:
+            lines.append(f"  - [{issue.severity}] {issue.path}: {issue.description}")
+    lines.append(f"Cost: ${report.cost_usd:.4f}" + (f" ({by_stage})" if by_stage else ""))
+    lines.append(f"Tokens: {_usage_line(report.usage)}")
+    lines.append(f"Saved: {out_dir / 'run.json'}")
+    return "\n".join(lines)
 
 
 def main() -> None:
