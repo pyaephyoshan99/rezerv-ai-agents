@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,8 +216,21 @@ def plan(
 EXIT_CODES = {"done": 0, "cancelled": 0, "failed": 1, "needs_human": 3, "manual_only": 3}
 
 
+def _discard_typeahead() -> None:
+    """Drop keys typed while agents were working, so a stray Enter is never read as the answer."""
+    if not sys.stdin.isatty():
+        return
+    try:
+        import termios
+
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except (ImportError, OSError):  # not a POSIX terminal: nothing to flush
+        return
+
+
 async def _terminal_approver(plan: Plan, markdown: str) -> ApprovalDecision:
     typer.echo(markdown)
+    _discard_typeahead()
     answer = typer.prompt("Approve? [y/N/revise]", default="N", show_default=False).strip().lower()
     if answer in ("y", "yes"):
         return ApprovalDecision(action="approve")

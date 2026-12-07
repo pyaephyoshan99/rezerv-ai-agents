@@ -232,3 +232,56 @@ def test_run_command_without_api_key_fails_cleanly(
     assert result.exit_code == 1
     assert "ANTHROPIC_API_KEY is not set" in result.output
     assert not (tmp_path / "ws").exists()
+
+
+def test_approval_discards_keys_typed_while_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression (M3 smoke test): an Enter pressed while the Planner ran was read as "N" and cancelled.
+
+    Pending terminal input must be flushed right before the approval question is asked.
+    """
+    import asyncio
+    import sys
+    import termios
+
+    from rezerv_agents import cli
+    from rezerv_agents.domain.plan import Plan
+    from tests.conftest import make_plan_dict
+
+    events: list[str] = []
+
+    class FakeTty:
+        def isatty(self) -> bool:
+            return True
+
+        def fileno(self) -> int:
+            return 0
+
+    monkeypatch.setattr(sys, "stdin", FakeTty())
+    monkeypatch.setattr(termios, "tcflush", lambda fd, how: events.append(f"flush {fd} {how}"))
+
+    def fake_prompt(text: str, **_: object) -> str:
+        events.append("prompt")
+        return "y"
+
+    monkeypatch.setattr(cli.typer, "prompt", fake_prompt)
+    decision = asyncio.run(cli._terminal_approver(Plan.model_validate(make_plan_dict()), "# Plan"))
+    assert decision.action == "approve"
+    assert events == [f"flush 0 {termios.TCIFLUSH}", "prompt"]
+
+
+def test_approval_without_a_terminal_does_not_flush(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import io
+    import sys
+    import termios
+
+    from rezerv_agents import cli
+    from rezerv_agents.domain.plan import Plan
+    from tests.conftest import make_plan_dict
+
+    calls: list[object] = []
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    monkeypatch.setattr(termios, "tcflush", lambda *a: calls.append(a))
+    monkeypatch.setattr(cli.typer, "prompt", lambda *a, **k: "y")
+    asyncio.run(cli._terminal_approver(Plan.model_validate(make_plan_dict()), "# Plan"))
+    assert calls == []

@@ -62,7 +62,7 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 - `plan` cost line now also shows cache-write tokens. M2's open question is answered: the SDK's usage covers
   the whole session.
 
-### Tests (538 total, all passing; no network)
+### Tests (540 total, all passing; no network)
 - **Pipeline (FakeRuntime + scripted checks on a real git workspace)**, covering the §15 list:
   - happy path (two commits, cost per stage, remaining budget passed to each agent)
   - hand-offs, not transcripts
@@ -118,6 +118,11 @@ uv run rezerv-agents run --repo var/sample-repo --task-file tests/fixtures/tasks
 Expected: `DONE`, two commits on the `agent/` branch, and the fix in `ReservationWindow.cs`. Cost is likely
 around $0.50–2 (capped at $8). Please paste the final summary block (from `Run R-...` down). Don't paste the
 `export` line.
+
+**Smoke-test attempt 1 (R-0002, $0.09): cancelled by a bug, now fixed.** The plan was good, and it
+deliberately avoided regression tests that already pass. But an Enter pressed while the Planner was working
+stayed buffered in the terminal. The approval prompt read it as an empty answer ("N") 3 ms after showing it.
+The CLI now discards keys typed while waiting before it asks (`_discard_typeahead`, with regression tests).
 
 ### Assumptions and decisions (please review)
 1. **Compile errors in fail-first** (approved): bugs must compile and fail at run time; features may fail to
