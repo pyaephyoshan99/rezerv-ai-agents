@@ -6,7 +6,7 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 |---|---|
 | M0: Skeleton | **Done, merged** (PR #1, 2026-12-07; CI green on `main`) |
 | M1: Workspace, policy, commands | **Done, merged** (PR #3, 2026-12-07) |
-| M2: Runtime and Planner (CLI) | **Built, awaiting real-model smoke test + human review** (branch `m2-runtime-planner`) |
+| M2: Runtime and Planner (CLI) | **Built, smoke test passed; awaiting human review** (branch `m2-runtime-planner`) |
 | M3–M9 | Not started |
 
 ---
@@ -71,7 +71,7 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
     missing.
 - `tests/fixtures/tasks/midnight-bug.md`: a realistic bug task for the sample repo.
 
-### Tests (438 total, all passing; no network)
+### Tests (439 total, all passing; no network)
 - **Planner with FakeRuntime (spec done-when):**
   - a valid `Plan` is produced, and its tool calls really read the workspace;
   - **the Planner cannot write**: `write_file`, `edit_file`, a new file and `run_command` are all refused, the
@@ -105,23 +105,30 @@ Running `plan` with a deliberately invalid key started the bundled CLI with all 
 were exactly `StructuredOutput, mcp__rezerv__list_files, mcp__rezerv__read_file, mcp__rezerv__search_code`,
 with `permissionMode: dontAsk` and model `claude-opus-5-5`.
 
-### Manual smoke test with the real model: TO DO (needs your API key)
-The spec requires one real run on the sample repo. `ANTHROPIC_API_KEY` is not set in my environment, so please
-run:
+### Manual smoke test with the real model: PASSED (2026-12-07)
+Setup (the fixture folder itself is not a git repo):
 ```bash
-# 1. make a git copy of the sample repo (the fixture folder itself is not a git repo)
 rm -rf var/sample-repo && mkdir -p var
 rsync -a --exclude bin --exclude obj tests/fixtures/sample-dotnet-repo/ var/sample-repo/
 (cd var/sample-repo && git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@localhost commit -qm init)
-
-# 2. run the planner (expect roughly $0.10–$1 on Opus)
-export ANTHROPIC_API_KEY=...        # the company key; never commit it
+export ANTHROPIC_API_KEY=...        # set in your shell only; never commit or paste it
 uv run rezerv-agents plan --repo var/sample-repo --task-file tests/fixtures/tasks/midnight-bug.md --type bug
 ```
-A sensible plan names `FromLocalTimes` in `ReservationWindow.cs` as the root cause, has acceptance criteria for
-23:00–01:00 (2 hours) and for end == start still being rejected, and lists a test file under
-`tests/Rezerv.Sample.Tests/`. Please paste the stderr summary line (cost/tokens) and whether the plan was
-sensible, and I'll record it here.
+Result (run `R-0001`, `claude-opus-5-5`): **$0.0860**, 4 turns, 1 attempt, 2 tool calls, 0 refusals, 28 s.
+Reported usage: input 4 (cache read 4,650) / output 2,671 tokens.
+
+Plan quality was good:
+- The root cause correctly names `FromLocalTimes` (same `date` for start and end), with line-level evidence.
+- The fix uses a strict `<`, so equal start and end times are still rejected.
+- The acceptance criteria cover 23:00–01:00 (ends the next day), a duration of 2 h, and overlap/touching after
+  midnight. Regression tests cover equal times and same-day windows.
+- Risks (`<=` vs `<`, no windows of 24 h or more, DST) and out-of-scope items are sensible.
+
+**Bug found by the smoke test and fixed:** with the default relative `workspaces_dir` (`var/workspaces`),
+`git clone` ran inside that folder with a relative target, so the clone was nested at
+`var/workspaces/var/workspaces/R-NNNN` and the run crashed. `Workspace.create` now resolves the workspaces
+folder and local source paths to absolute paths first. There is a regression test
+(`test_create_with_relative_paths`).
 
 ### Assumptions and decisions (please review)
 1. **Our own tools instead of the SDK's built-ins** (approved). Enforcement is in our code plus the hook, never
@@ -138,7 +145,9 @@ sensible, and I'll record it here.
 7. **Run IDs** are the next free `R-NNNN` in `var/workspaces` / `var/runs` until M4 adds the database.
 
 ### Open questions
-- Please run the smoke test above (or tell me to run it if you set `ANTHROPIC_API_KEY` in my environment).
+- Reported token usage looks like it may cover only the final turn (input 4 / cache read 4,650 across 4 turns).
+  `cost_usd` comes from the SDK and drives budgets, so it is unaffected. I'll check whether `ResultMessage.usage`
+  is cumulative in M3 before we rely on token counts for reporting.
 - The bundled CLI loads a user's claude.ai connectors when no API key is set. Our CLI always requires
   `ANTHROPIC_API_KEY`, and the hook denies any non-role tool anyway, but from M4 the gateway token setup should
   keep this in mind.
