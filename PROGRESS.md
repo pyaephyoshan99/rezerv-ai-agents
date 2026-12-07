@@ -6,8 +6,171 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 |---|---|
 | M0: Skeleton | **Done, merged** (PR #1, 2026-12-07; CI green on `main`) |
 | M1: Workspace, policy, commands | **Done, merged** (PR #3, 2026-12-07) |
-| M2: Runtime and Planner (CLI) | **Built, smoke test passed; awaiting human review** (branch `m2-runtime-planner`) |
-| M3–M9 | Not started |
+| M2: Runtime and Planner (CLI) | **Done, merged** (PR #4, 2026-12-07; real-model smoke test passed) |
+| M3: Tester, Coder, Reviewer and the loop (CLI) | **Built, smoke test passed; awaiting human review** (branch `m3-pipeline`) |
+| M4–M9 | Not started |
+
+---
+
+## M3: Tester, Coder, Reviewer and the loop (CLI) (2026-12-07)
+
+### What was built
+- **`rezerv-agents run --repo <path> --task-file task.md [--type bug|feature|chore] [--title ...]`**
+  1. Intake (rules only).
+  2. Baseline: the base branch must build and its tests must pass.
+  3. Planner, then you answer `Approve? [y/N/revise]` in the terminal.
+  4. Tester, then the fail-first check (one retry), then a commit.
+  5. Coder, then the guard and a commit, then build, the full test suite and static checks.
+  6. Reviewer. If it requests changes, the Coder runs again.
+
+  The result is a **local** `agent/R-NNNN-<slug>` branch with one commit per writing stage. Nothing is pushed.
+  The command prints a summary: outcome, branch, commits, tests added, the review, cost per stage and tokens.
+  It saves `var/runs/R-NNNN/run.json` and `plan.md`.
+  Exit codes: 0 done or cancelled, 1 failed, 3 needs a human (manual-only, checks or review not passing).
+- `pipeline.py`: the orchestration.
+  - Each agent gets **what is left of `max_cost_usd_per_run`**.
+  - Hand-offs between agents are structured outputs only (§12.2):
+    - The Coder gets the plan, the test list and the current failures. On later rounds it also gets the review
+      issues and/or check failures, but never an earlier conversation.
+    - The Reviewer gets the plan, the diff against `base_sha` and the check results, never the Coder's notes.
+  - Early stop (§12.4): the same failing tests and the same first error line 3 times leads to `needs_human`.
+- `checks.py`: the ground-truth checks (§7.4), run by the service.
+  - `RepoCheckRunner` runs the repo's configured `build` / `test` / `static_checks` through the safe command
+    runner.
+  - Test runs add a **TRX logger**, so each test case's outcome is known exactly. That includes theory cases
+    and new-versus-existing tests (compared with the baseline run). The TRX files are deleted after parsing.
+  - Pure verdict functions: `baseline_verdict`, `fail_first_verdict`, `pass_verdict`, and
+    `guard_changed_paths` (defence in depth: every changed file must be writable by the role and must not be a
+    `manual_only` path).
+- Agents:
+  - `agents/tester.py` validates every AC is covered, that reported tests exist in test-writable files, and that
+    the method name is in the file.
+  - `agents/coder.py`.
+  - `agents/reviewer.py`: read-only; may run only the repo's `static_checks` commands.
+  - `agents/intake.py`: the deterministic §7.5 rules, applied to paths in the task text and again to the plan's
+    files before approval.
+- Prompts: `prompts/tester.md`, `coder.md` and `reviewer.md`. `planner.md` now says not to plan new tests for
+  behaviour that already works, because the fail-first check rejects them.
+- Schemas: `domain/results.py`.
+  - `IntakeResult`, `TestResult`, `CodeResult`, `Review`.
+  - A review cannot `approve` with blocker or major issues, and `request_changes` needs at least one issue.
+- `domain/run.py`: `RunReport` and `StageRecord`.
+- Workspace:
+  - `changed_files(since=...)`.
+  - `bin/`, `obj/`, `TestResults/` and `.rezerv-results/` go into each clone's `.git/info/exclude`, so build
+    output is never committed even if a repo's `.gitignore` misses it.
+- `plan` cost line now also shows cache-write tokens. M2's open question is answered: the SDK's usage covers
+  the whole session.
+
+### Tests (540 total, all passing; no network)
+- **Pipeline (FakeRuntime + scripted checks on a real git workspace)**, covering the §15 list:
+  - happy path (two commits, cost per stage, remaining budget passed to each agent)
+  - hand-offs, not transcripts
+  - plan revise
+  - stop leading to cancelled
+  - **fail-first rejecting a passing test, then a successful retry**
+  - fail-first failing twice leading to needs_human
+  - **review rounds exhausted leading to needs_human**
+  - request changes, then approve
+  - failed checks going back to the Coder (no review of failing code)
+  - static-check failure
+  - **early stop after the same failure 3 times**
+  - **blocked writes refused** (Tester writing source; Coder writing tests, `.env` or `global.json`; Reviewer
+    writing, or running non-static commands)
+  - **the changed-path guard stopping a run even if a write bypassed the tools**
+  - a manual-only task never reaching an agent
+  - a plan touching manual-only paths stopping before approval
+  - a red base branch stopping before planning
+  - **budget exceeded**, both during a call and before the next one
+  - invalid output leading to failed
+  - an uncovered AC being rejected
+- **Checks:** parsing of real TRX output (recorded fixture, cleaned of machine names and paths), build-error
+  parsing, test-name matching, and every verdict branch, including the approved compile-error rule
+  (bug: rejected; feature: accepted only when every error is in a Tester file).
+- **Real dotnet + FakeRuntime** (`tests/integration/test_pipeline_dotnet.py`, runs in CI too):
+  - the real fail-first check rejects a test that already passes, then the retry and the fix end `done` on a
+    green branch;
+  - a bug test that doesn't compile is rejected;
+  - a feature test that doesn't compile yet is accepted, and the real `CS1061` error is handed to the Coder.
+- **CLI `run`:** approve end-to-end with run.json; Enter/`n`/anything else means stop; revise flow; needs-human
+  exit code 3; a missing key fails before anything is created.
+- **Agents and schemas:** Tester validation refusals, delimiting of untrusted text, Coder retry inputs, Reviewer
+  diff truncation, and all role prompts present.
+
+### Verified locally
+- A wiring check of the real CLI with a dummy key went through Intake, then the real baseline (`dotnet build` +
+  `dotnet test`: 4 passed), then stopped cleanly at the Planner with "Invalid API key". run.json was saved.
+- The worker image builds; `rezerv-agents run --help` works inside it, and all four role prompts are in it.
+
+### Manual smoke test with the real model: PASSED (2026-12-07, run R-0003)
+Setup:
+```bash
+rm -rf var/sample-repo && mkdir -p var
+rsync -a --exclude bin --exclude obj tests/fixtures/sample-dotnet-repo/ var/sample-repo/
+(cd var/sample-repo && git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@localhost commit -qm init)
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # never commit or paste the key
+REZERV_LOG_LEVEL=WARNING uv run rezerv-agents run --repo var/sample-repo \
+  --task-file tests/fixtures/tasks/midnight-bug.md --type bug     # answer y
+```
+Result: **DONE**. Every stage passed on its first attempt.
+
+**Cost: $0.1923** total, about 1.5 minutes.
+
+| Stage | Cost | Turns | Time | Result |
+|---|---|---|---|---|
+| Intake | | | | proceed |
+| Baseline | | | 2.1 s | 4/4 tests pass |
+| Planning (Opus) | $0.0546 | 4 | 20.9 s | 3 acceptance criteria; no regression tests that already pass |
+| Testing (Sonnet) | $0.0396 | 6 | 12.1 s | 3 tests, one per AC |
+| Fail-first check | | | 1.2 s | 3 new test cases, all failing before the change |
+| Coding (Sonnet) | $0.0295 | 5 | 9.2 s | |
+| Checks | | | 5.3 s | build OK; 7/7 tests pass; `dotnet format` clean |
+| Review (Opus) | $0.0686 | 4 | 12.6 s | approved, no issues |
+
+Tokens: input 20, cache write 29,868, cache read 45,667, output 5,032.
+
+The result on branch `agent/R-0003-…` has two commits: `[agent:tester] … add tests for AC1, AC2, AC3` and
+`[agent:coder] … FromLocalTimes rolls the end to the next day when end time is earlier than start`.
+- The fix is `var endDate = end < start ? date.AddDays(1) : date;`. It uses a strict `<`, as planned, so a
+  window whose end equals its start is still rejected. The XML doc comment was updated and the constructor is
+  unchanged.
+- I reran `dotnet test` (7/7) and `dotnet format --verify-no-changes` on the branch myself: both pass, and the
+  working tree is clean.
+
+**Smoke-test attempt 1 (R-0002, $0.09): cancelled by a bug, now fixed.** The plan was good, and it
+deliberately avoided regression tests that already pass. But an Enter pressed while the Planner was working
+stayed buffered in the terminal. The approval prompt read it as an empty answer ("N") 3 ms after showing it.
+The CLI now discards keys typed while waiting before it asks (`_discard_typeahead`, with regression tests).
+
+### Assumptions and decisions (please review)
+1. **Compile errors in fail-first** (approved): bugs must compile and fail at run time; features may fail to
+   compile only in the Tester's files.
+2. **"Every new test must fail" applies per test case.** A theory with one passing case is rejected. New tests
+   are found by comparing with the baseline run, not by trusting the Tester's list, so an unreported passing
+   test is still caught.
+3. **Baseline before planning:** if the base branch doesn't build or has failing tests, the run stops at
+   `needs_human` before any model call, so no money is spent and the Coder isn't blamed for old failures.
+4. **Rounds:** at most `1 + max_review_rounds` Coder runs per run (4 with the default 3). A review requesting
+   changes and a failed check both use a round. Pending review issues carry over a failed-check round until the
+   next review.
+5. **Outcomes:** budget, early stop, exhausted rounds, fail-first failing twice and guard violations lead to
+   `needs_human`. Agent or SDK errors and invalid output lead to `failed`. Intake `manual_only` and `split`
+   both end as `manual_only` (§5).
+6. **The Coder commits after every round**, even when checks then fail, so the branch history shows each
+   round. Reviews and diffs are always against `base_sha`.
+7. **Agent `notes` go to the engineer** (in run.json), not to the next agent, following §6.4 (Coder gets plan +
+   failures; Reviewer never gets the Coder's reasoning).
+8. **The Reviewer doesn't get the task text** (§6.4 lists plan, diff and check results). The task text is used
+   only to choose which rules to load.
+9. **Rules for Tester, Coder and Reviewer** come from the areas of the plan's files plus area names in the task
+   text.
+10. **TRX logging is dotnet-specific.** The frontend (React) milestone will need its own test-result parser.
+11. **Cost of a call that hits its budget** is not added to the run total (the SDK raises without a result).
+    The M4 gateway meters every call exactly.
+
+### Open questions
+- `max_review_rounds` semantics (assumption 4): is counting failed-check rounds against the same limit what
+  you want, or should check retries have their own limit?
 
 ---
 

@@ -20,6 +20,9 @@ result against your plan. Your plan is the contract for all of them, so it must 
 - `acceptance_criteria`: observable behaviours, numbered `AC1`, `AC2`, … Each one must be testable by an
   automated test that **fails before the change and passes after it**. Write them as behaviour ("Editing a
   booking that crosses midnight succeeds"), not as implementation ("Change line 12").
+  Do not plan new tests for behaviour that already works (for example "bookings within one day still work"):
+  the service rejects any new test that passes before the change, and existing tests already protect that
+  behaviour. Mention such concerns under `risks` for the Reviewer instead.
 - `steps`: ordered, concrete steps, each naming the files it touches.
 - `files`: every file you expect to modify, create or delete, with a risk level. Include the test files the
   Tester will add or change.

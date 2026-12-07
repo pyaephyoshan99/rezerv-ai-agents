@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from rezerv_agents.config import AgentRole
+from rezerv_agents.domain.repo_config import RepoConfig
 from rezerv_agents.policy import WritePolicy
 
 MAX_OUTPUT_ATTEMPTS = 2  # first try + one retry with the validation error
@@ -29,6 +30,15 @@ class RunBudget(BaseModel):
 
     max_turns: int = Field(gt=0)
     max_cost_usd: float = Field(gt=0)
+
+
+def agent_budget(repo_config: RepoConfig, remaining_usd: float | None = None) -> RunBudget:
+    """Budget for one agent call: the repo's turn limit and whatever is left of the run's cost budget."""
+    cap = repo_config.budget.max_cost_usd_per_run
+    return RunBudget(
+        max_turns=repo_config.budget.max_turns_per_agent,
+        max_cost_usd=cap if remaining_usd is None else min(cap, remaining_usd),
+    )
 
 
 class Usage(BaseModel):

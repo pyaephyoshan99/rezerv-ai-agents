@@ -21,7 +21,7 @@ from rezerv_agents.domain.repo_config import RepoConfig
 from rezerv_agents.domain.task import Task
 from rezerv_agents.policy import build_write_policy
 from rezerv_agents.rules import Rule, load_rules
-from rezerv_agents.runtime.base import AgentResult, AgentRuntime, RunBudget
+from rezerv_agents.runtime.base import AgentResult, AgentRuntime, RunBudget, agent_budget
 from rezerv_agents.runtime.tools import default_tools_for
 
 ROLE = AgentRole.PLANNER
@@ -102,6 +102,7 @@ async def run_planner(
     task: Task,
     feedback: str | None = None,
     previous_plan: Plan | None = None,
+    budget: RunBudget | None = None,
 ) -> AgentResult[Plan]:
     prompt = build_planner_prompt(
         workspace=workspace,
@@ -126,10 +127,7 @@ async def run_planner(
         allowed_tools=default_tools_for(ROLE),
         write_policy=build_write_policy(ROLE, workspace, repo_config),
         output_schema=Plan,
-        budget=RunBudget(
-            max_turns=repo_config.budget.max_turns_per_agent,
-            max_cost_usd=repo_config.budget.max_cost_usd_per_run,
-        ),
+        budget=budget or agent_budget(repo_config),
         validator=validator,
     )
 

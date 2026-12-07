@@ -15,9 +15,10 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import AGENTS_DIR, RepoConfig
 from rezerv_agents.policy import ALWAYS_BLOCKED, matches_deny
-from rezerv_agents.rules import Rule, areas_for_paths, render_rules
+from rezerv_agents.rules import Rule, areas_for_paths, load_rules, render_rules
 from rezerv_agents.runtime.tools import SKIP_DIRS
 
 AGENTS_MD = "AGENTS.md"
@@ -101,3 +102,24 @@ def areas_for_task_text(text: str, config: RepoConfig) -> list[str]:
         if re.search(rf"\b{re.escape(area.rstrip('s').replace('-', ' '))}", lowered.replace("-", " "))
     }
     return [area for area in config.areas if area in by_path or area in by_name]
+
+
+def areas_for_plan(plan: Plan, task_text: str, config: RepoConfig) -> list[str]:
+    """Areas touched by the approved plan's files and steps, plus areas the task text names."""
+    paths = [f.path for f in plan.files] + [p for step in plan.steps for p in step.files]
+    found = set(areas_for_paths(paths, config)) | set(areas_for_task_text(task_text, config))
+    return [area for area in config.areas if area in found]
+
+
+def system_prompt_for(
+    *, role: str, workspace: Path, repo_config: RepoConfig, prompts_dir: Path, areas: Iterable[str]
+) -> tuple[str, list[Rule]]:
+    """The stable, cacheable system prompt for ``role`` (section 12.1 order) and the rules it contains."""
+    rules = load_rules(workspace, repo_config, areas)
+    prompt = build_system_prompt(
+        role_prompt=load_role_prompt(prompts_dir, role),
+        agents_md=load_agents_md(workspace),
+        rules=rules,
+        repo_map_text=repo_map(workspace, repo_config),
+    )
+    return prompt, rules
