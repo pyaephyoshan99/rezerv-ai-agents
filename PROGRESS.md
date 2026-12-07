@@ -7,7 +7,7 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M0: Skeleton | **Done, merged** (PR #1, 2026-12-07; CI green on `main`) |
 | M1: Workspace, policy, commands | **Done, merged** (PR #3, 2026-12-07) |
 | M2: Runtime and Planner (CLI) | **Done, merged** (PR #4, 2026-12-07; real-model smoke test passed) |
-| M3: Tester, Coder, Reviewer and the loop (CLI) | **Built; awaiting real-model smoke test + human review** (branch `m3-pipeline`) |
+| M3: Tester, Coder, Reviewer and the loop (CLI) | **Built, smoke test passed; awaiting human review** (branch `m3-pipeline`) |
 | M4–M9 | Not started |
 
 ---
@@ -102,22 +102,40 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
   `dotnet test`: 4 passed), then stopped cleanly at the Planner with "Invalid API key". run.json was saved.
 - The worker image builds; `rezerv-agents run --help` works inside it, and all four role prompts are in it.
 
-### Manual smoke test with the real model: TO DO (you run it; spec M3 done-when)
-Needs the .NET 8 SDK and a **new** API key. The earlier one was pasted in chat and should be revoked.
+### Manual smoke test with the real model: PASSED (2026-12-07, run R-0003)
+Setup:
 ```bash
-cd /Users/pyaephyoshan/programming/rezerv-agents
-git checkout m3-pipeline && uv sync
-# fresh git copy of the sample repo
 rm -rf var/sample-repo && mkdir -p var
 rsync -a --exclude bin --exclude obj tests/fixtures/sample-dotnet-repo/ var/sample-repo/
 (cd var/sample-repo && git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@localhost commit -qm init)
-read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # paste the key, press Enter (not echoed)
-uv run rezerv-agents run --repo var/sample-repo --task-file tests/fixtures/tasks/midnight-bug.md --type bug
-# answer y at the prompt
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # never commit or paste the key
+REZERV_LOG_LEVEL=WARNING uv run rezerv-agents run --repo var/sample-repo \
+  --task-file tests/fixtures/tasks/midnight-bug.md --type bug     # answer y
 ```
-Expected: `DONE`, two commits on the `agent/` branch, and the fix in `ReservationWindow.cs`. Cost is likely
-around $0.50–2 (capped at $8). Please paste the final summary block (from `Run R-...` down). Don't paste the
-`export` line.
+Result: **DONE**. Every stage passed on its first attempt.
+
+**Cost: $0.1923** total, about 1.5 minutes.
+
+| Stage | Cost | Turns | Time | Result |
+|---|---|---|---|---|
+| Intake | | | | proceed |
+| Baseline | | | 2.1 s | 4/4 tests pass |
+| Planning (Opus) | $0.0546 | 4 | 20.9 s | 3 acceptance criteria; no regression tests that already pass |
+| Testing (Sonnet) | $0.0396 | 6 | 12.1 s | 3 tests, one per AC |
+| Fail-first check | | | 1.2 s | 3 new test cases, all failing before the change |
+| Coding (Sonnet) | $0.0295 | 5 | 9.2 s | |
+| Checks | | | 5.3 s | build OK; 7/7 tests pass; `dotnet format` clean |
+| Review (Opus) | $0.0686 | 4 | 12.6 s | approved, no issues |
+
+Tokens: input 20, cache write 29,868, cache read 45,667, output 5,032.
+
+The result on branch `agent/R-0003-…` has two commits: `[agent:tester] … add tests for AC1, AC2, AC3` and
+`[agent:coder] … FromLocalTimes rolls the end to the next day when end time is earlier than start`.
+- The fix is `var endDate = end < start ? date.AddDays(1) : date;`. It uses a strict `<`, as planned, so a
+  window whose end equals its start is still rejected. The XML doc comment was updated and the constructor is
+  unchanged.
+- I reran `dotnet test` (7/7) and `dotnet format --verify-no-changes` on the branch myself: both pass, and the
+  working tree is clean.
 
 **Smoke-test attempt 1 (R-0002, $0.09): cancelled by a bug, now fixed.** The plan was good, and it
 deliberately avoided regression tests that already pass. But an Enter pressed while the Planner was working
@@ -151,7 +169,6 @@ The CLI now discards keys typed while waiting before it asks (`_discard_typeahea
     The M4 gateway meters every call exactly.
 
 ### Open questions
-- Please run the smoke test above and paste the summary.
 - `max_review_rounds` semantics (assumption 4): is counting failed-check rounds against the same limit what
   you want, or should check retries have their own limit?
 
