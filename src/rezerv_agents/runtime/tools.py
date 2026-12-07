@@ -1,0 +1,360 @@
+"""The tools agents may call. Policy is enforced here, in our code, never by prompt.
+
+The SDK's built-in tools (Read, Grep, Bash, …) are disabled: they would bypass the path policy (a Grep over
+the repo root would print ``.env``) and Bash would inherit the host environment. Instead every agent gets a
+subset of these tools, served to the SDK as an in-process MCP server (``claude_sdk.py``) and called directly
+by ``FakeRuntime``:
+
+- ``read_file``, ``list_files``, ``search_code``: reads go through ``WritePolicy.check_read``.
+- ``write_file``, ``edit_file``: writes go through ``WritePolicy.check_write``.
+- ``run_command``: argv goes through the M1 ``CommandRunner`` allowlist.
+
+A refused call returns an error result to the agent (so it can adjust) and is recorded in
+``ToolContext.refusals``. Nothing is written or run when a call is refused.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from rezerv_agents.commands import CommandNotAllowedError, CommandRunner
+from rezerv_agents.config import AgentRole
+from rezerv_agents.policy import PolicyViolation, WritePolicy, matches_deny
+
+MAX_READ_BYTES = 200_000
+MAX_LIST_ENTRIES = 500
+MAX_SEARCH_MATCHES = 200
+MAX_SEARCH_FILE_BYTES = 1_000_000
+MAX_LINE_CHARS = 400
+SKIP_DIRS = frozenset({".git", "bin", "obj", "node_modules", "TestResults", ".vs", ".idea", "__pycache__"})
+
+READ_TOOLS = ("read_file", "list_files", "search_code")
+WRITE_TOOLS = ("write_file", "edit_file")
+COMMAND_TOOLS = ("run_command",)
+
+DEFAULT_TOOLS: Mapping[AgentRole, tuple[str, ...]] = {
+    AgentRole.INTAKE: (),
+    AgentRole.CONTEXT: READ_TOOLS,
+    AgentRole.PLANNER: READ_TOOLS,
+    AgentRole.TESTER: READ_TOOLS + WRITE_TOOLS + COMMAND_TOOLS,
+    AgentRole.CODER: READ_TOOLS + WRITE_TOOLS + COMMAND_TOOLS,
+    AgentRole.REVIEWER: READ_TOOLS + COMMAND_TOOLS,
+    AgentRole.RULE_DRAFTER: (),
+}
+
+
+def default_tools_for(role: AgentRole) -> list[str]:
+    return list(DEFAULT_TOOLS[role])
+
+
+@dataclass
+class ToolOutput:
+    text: str
+    is_error: bool = False
+
+
+@dataclass
+class ToolCallRecord:
+    tool: str
+    args: dict[str, Any]
+    is_error: bool
+    summary: str
+
+
+@dataclass
+class ToolContext:
+    policy: WritePolicy
+    runner: CommandRunner | None
+    allowed_tools: frozenset[str]
+    calls: list[ToolCallRecord] = field(default_factory=list)
+    refusals: list[ToolCallRecord] = field(default_factory=list)
+
+    @property
+    def workspace(self) -> Path:
+        return self.policy.workspace
+
+
+# --------------------------------------------------------------------------------------------------
+# Argument models (also used as the JSON schemas advertised to the model)
+# --------------------------------------------------------------------------------------------------
+
+
+class _Args(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReadFileArgs(_Args):
+    path: str = Field(description="File path relative to the repository root.")
+    start_line: int | None = Field(default=None, ge=1, description="First line to return (1-based).")
+    end_line: int | None = Field(default=None, ge=1, description="Last line to return (inclusive).")
+
+
+class ListFilesArgs(_Args):
+    path: str = Field(default=".", description="Directory relative to the repository root.")
+    max_depth: int = Field(default=3, ge=1, le=10, description="How many directory levels to list.")
+
+
+class SearchCodeArgs(_Args):
+    pattern: str = Field(description="Python regular expression to search for.")
+    path: str = Field(
+        default=".", description="Directory or file to search, relative to the repository root."
+    )
+    file_glob: str | None = Field(default=None, description="Only search files whose name matches, e.g. *.cs")
+    ignore_case: bool = False
+
+
+class WriteFileArgs(_Args):
+    path: str = Field(description="File path relative to the repository root.")
+    content: str = Field(description="Complete new file content.")
+
+
+class EditFileArgs(_Args):
+    path: str = Field(description="File path relative to the repository root.")
+    old_text: str = Field(min_length=1, description="Exact text to replace; must occur exactly once.")
+    new_text: str = Field(description="Replacement text.")
+
+
+class RunCommandArgs(_Args):
+    argv: list[str] = Field(min_length=1, description='Command as an argv list, e.g. ["dotnet", "test"].')
+
+
+# --------------------------------------------------------------------------------------------------
+# Handlers
+# --------------------------------------------------------------------------------------------------
+
+
+def _rel(ctx: ToolContext, path: Path) -> str:
+    return path.relative_to(ctx.workspace.resolve()).as_posix()
+
+
+def _is_binary(data: bytes) -> bool:
+    return b"\x00" in data[:8192]
+
+
+async def _read_file(ctx: ToolContext, args: ReadFileArgs) -> ToolOutput:
+    path = ctx.policy.check_read(args.path)
+    if not path.is_file():
+        return ToolOutput(f"not a file: {args.path}", is_error=True)
+    data = path.read_bytes()
+    if _is_binary(data):
+        return ToolOutput(f"binary file not shown: {args.path}", is_error=True)
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    start = (args.start_line or 1) - 1
+    end = args.end_line if args.end_line is not None else len(lines)
+    selected = lines[start:end]
+    out: list[str] = []
+    size = 0
+    for number, line in enumerate(selected, start=start + 1):
+        rendered = f"{number:>5}  {line}"
+        size += len(rendered) + 1
+        if size > MAX_READ_BYTES:
+            out.append(f"... [truncated at line {number - 1}; use start_line to read more]")
+            break
+        out.append(rendered)
+    header = f"{_rel(ctx, path)} (lines {start + 1}-{start + len(selected)} of {len(lines)})"
+    return ToolOutput(header + "\n" + "\n".join(out))
+
+
+def _visible(ctx: ToolContext, rel: str) -> bool:
+    return matches_deny(rel, ctx.policy.blocked) is None
+
+
+async def _list_files(ctx: ToolContext, args: ListFilesArgs) -> ToolOutput:
+    root = ctx.policy.check_read(args.path)
+    if not root.is_dir():
+        return ToolOutput(f"not a directory: {args.path}", is_error=True)
+    ws_root = ctx.workspace.resolve()
+    entries: list[str] = []
+    base_depth = len(root.relative_to(ws_root).parts)
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        depth = len(here.relative_to(ws_root).parts) - base_depth
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in SKIP_DIRS
+            and not (here / d).is_symlink()
+            and _visible(ctx, (here / d).relative_to(ws_root).as_posix())
+        )
+        if depth + 1 >= args.max_depth:
+            entries.extend(f"{(here / d).relative_to(ws_root).as_posix()}/" for d in dirnames)
+            dirnames[:] = []
+        for name in sorted(filenames):
+            rel = (here / name).relative_to(ws_root).as_posix()
+            if _visible(ctx, rel):
+                entries.append(rel)
+        if len(entries) >= MAX_LIST_ENTRIES:
+            break
+    entries.sort()
+    truncated = len(entries) > MAX_LIST_ENTRIES
+    shown = entries[:MAX_LIST_ENTRIES]
+    text = "\n".join(shown) if shown else "(empty)"
+    if truncated:
+        text += f"\n... [more than {MAX_LIST_ENTRIES} entries; list a subdirectory]"
+    return ToolOutput(text)
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    return re.compile("^" + re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".") + "$")
+
+
+async def _search_code(ctx: ToolContext, args: SearchCodeArgs) -> ToolOutput:
+    try:
+        regex = re.compile(args.pattern, re.IGNORECASE if args.ignore_case else 0)
+    except re.error as exc:
+        return ToolOutput(f"invalid regular expression: {exc}", is_error=True)
+    root = ctx.policy.check_read(args.path)
+    name_filter = _glob_to_regex(args.file_glob) if args.file_glob else None
+    ws_root = ctx.workspace.resolve()
+    files: list[Path]
+    if root.is_file():
+        files = [root]
+    else:
+        files = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            here = Path(dirpath)
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if d not in SKIP_DIRS
+                and not (here / d).is_symlink()
+                and _visible(ctx, (here / d).relative_to(ws_root).as_posix())
+            )
+            files.extend(here / f for f in sorted(filenames))
+    matches: list[str] = []
+    for file in files:
+        if file.is_symlink() or not file.is_file():
+            continue
+        rel = file.relative_to(ws_root).as_posix()
+        if not _visible(ctx, rel):
+            continue  # never search blocked files
+        if name_filter is not None and not name_filter.match(file.name):
+            continue
+        if file.stat().st_size > MAX_SEARCH_FILE_BYTES:
+            continue
+        data = file.read_bytes()
+        if _is_binary(data):
+            continue
+        for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
+            if regex.search(line):
+                matches.append(f"{rel}:{number}: {line.strip()[:MAX_LINE_CHARS]}")
+                if len(matches) >= MAX_SEARCH_MATCHES:
+                    matches.append(f"... [stopped at {MAX_SEARCH_MATCHES} matches; narrow the search]")
+                    return ToolOutput("\n".join(matches))
+    return ToolOutput("\n".join(matches) if matches else "no matches")
+
+
+async def _write_file(ctx: ToolContext, args: WriteFileArgs) -> ToolOutput:
+    path = ctx.policy.check_write(args.path)
+    if path.is_dir():
+        return ToolOutput(f"is a directory: {args.path}", is_error=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existed = path.exists()
+    path.write_text(args.content, encoding="utf-8")
+    return ToolOutput(f"{'updated' if existed else 'created'} {_rel(ctx, path)} ({len(args.content)} chars)")
+
+
+async def _edit_file(ctx: ToolContext, args: EditFileArgs) -> ToolOutput:
+    path = ctx.policy.check_write(args.path)
+    if not path.is_file():
+        return ToolOutput(f"not a file: {args.path}", is_error=True)
+    text = path.read_text(encoding="utf-8")
+    count = text.count(args.old_text)
+    if count != 1:
+        return ToolOutput(f"old_text must occur exactly once in {args.path}; found {count}", is_error=True)
+    path.write_text(text.replace(args.old_text, args.new_text, 1), encoding="utf-8")
+    return ToolOutput(f"edited {_rel(ctx, path)}")
+
+
+async def _run_command(ctx: ToolContext, args: RunCommandArgs) -> ToolOutput:
+    if ctx.runner is None:
+        return ToolOutput("running commands is not available to this agent", is_error=True)
+    is_test = args.argv[:2] == ["dotnet", "test"]
+    result = await ctx.runner.run(args.argv, kind="test" if is_test else "generic")
+    status = "timed out" if result.timed_out else f"exit code {result.exit_code}"
+    return ToolOutput(f"$ {' '.join(result.argv)}\n[{status}, {result.duration_s}s]\n{result.output}")
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    args_model: type[_Args]
+    handler: Callable[[ToolContext, Any], Awaitable[ToolOutput]]
+
+    def input_schema(self) -> dict[str, Any]:
+        return self.args_model.model_json_schema()
+
+
+TOOL_SPECS: Mapping[str, ToolSpec] = {
+    spec.name: spec
+    for spec in (
+        ToolSpec(
+            "read_file",
+            "Read a text file from the repository (with line numbers). Optionally a line range.",
+            ReadFileArgs,
+            _read_file,
+        ),
+        ToolSpec(
+            "list_files",
+            "List files and directories under a directory of the repository.",
+            ListFilesArgs,
+            _list_files,
+        ),
+        ToolSpec(
+            "search_code",
+            "Search repository files with a regular expression. Returns path:line: text matches.",
+            SearchCodeArgs,
+            _search_code,
+        ),
+        ToolSpec(
+            "write_file",
+            "Create or overwrite a file with the given content (only paths your role may write).",
+            WriteFileArgs,
+            _write_file,
+        ),
+        ToolSpec(
+            "edit_file",
+            "Replace one exact occurrence of old_text with new_text in a file.",
+            EditFileArgs,
+            _edit_file,
+        ),
+        ToolSpec(
+            "run_command",
+            "Run an allowlisted command (argv list, no shell) in the repository, e.g. dotnet test.",
+            RunCommandArgs,
+            _run_command,
+        ),
+    )
+}
+
+
+async def execute_tool(ctx: ToolContext, name: str, args: Mapping[str, Any]) -> ToolOutput:
+    """Validate arguments, enforce policy and run one tool call. Never raises for refusals."""
+    record_args = dict(args)
+    if name not in ctx.allowed_tools or name not in TOOL_SPECS:
+        out = ToolOutput(f"tool not available to this agent: {name}", is_error=True)
+        ctx.refusals.append(ToolCallRecord(name, record_args, True, out.text))
+        ctx.calls.append(ToolCallRecord(name, record_args, True, out.text))
+        return out
+    spec = TOOL_SPECS[name]
+    try:
+        parsed = spec.args_model.model_validate(dict(args))
+        out = await spec.handler(ctx, parsed)
+    except ValidationError as exc:
+        out = ToolOutput(f"invalid arguments: {exc}", is_error=True)
+    except (PolicyViolation, CommandNotAllowedError) as exc:
+        out = ToolOutput(f"refused by policy: {exc}", is_error=True)
+        ctx.refusals.append(ToolCallRecord(name, record_args, True, out.text))
+    except OSError as exc:
+        out = ToolOutput(f"{type(exc).__name__}: {exc.strerror or exc}", is_error=True)
+    summary = out.text.splitlines()[0][:200] if out.text else ""
+    ctx.calls.append(ToolCallRecord(name, record_args, out.is_error, summary))
+    return out

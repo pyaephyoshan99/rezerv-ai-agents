@@ -152,6 +152,10 @@ class Workspace:
         validate_run_id(run_id)
         if source.startswith("-") or base_branch.startswith("-"):
             raise WorkspaceError("source and base branch must not start with '-'")
+        # git clone runs with cwd=workspaces_dir, so every path it gets must be absolute.
+        workspaces_dir = workspaces_dir.resolve()
+        if Path(source).exists():  # local path (URLs are passed through unchanged)
+            source = str(Path(source).resolve())
         workspaces_dir.mkdir(parents=True, exist_ok=True)
         path = workspaces_dir / run_id
         if path.exists():
@@ -218,3 +222,20 @@ class Workspace:
 
     async def remove(self) -> None:
         await asyncio.to_thread(shutil.rmtree, self.path, True)
+
+
+def next_run_id(*dirs: Path) -> str:
+    """Next free ``R-NNNN`` across the given directories (entries named ``R-NNNN`` or ``R-NNNN-*``).
+
+    A stopgap for the CLI milestones; from M4 run IDs come from the database.
+    """
+    highest = 0
+    pattern = re.compile(r"^R-(\d{4,})")
+    for directory in dirs:
+        if not directory.is_dir():
+            continue
+        for entry in directory.iterdir():
+            m = pattern.match(entry.name)
+            if m is not None:
+                highest = max(highest, int(m.group(1)))
+    return f"R-{highest + 1:04d}"

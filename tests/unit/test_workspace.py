@@ -95,6 +95,22 @@ async def test_create_clones_and_branches(source_repo: Path, tmp_path: Path) -> 
     assert (ws.path / SRC_FILE).is_file()
 
 
+async def test_create_with_relative_paths(
+    source_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: default settings use relative dirs (var/workspaces); the clone must not nest them.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src-copy").symlink_to(source_repo, target_is_directory=True)
+    ws = await Workspace.create(
+        source="src-copy", run_id="R-0004", title="x", base_branch="main",
+        workspaces_dir=Path("var/workspaces"), git=GIT,
+    )  # fmt: skip
+    assert ws.path == tmp_path / "var" / "workspaces" / "R-0004"
+    assert ws.path.is_absolute()
+    assert (ws.path / SRC_FILE).is_file()
+    assert not (tmp_path / "var" / "workspaces" / "var").exists()
+
+
 async def test_create_from_non_default_base_branch(source_repo: Path, tmp_path: Path) -> None:
     git(source_repo, "checkout", "-q", "-b", "develop")
     (source_repo / "DEVELOP.md").write_text("develop only")

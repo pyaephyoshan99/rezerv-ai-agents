@@ -5,8 +5,152 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | Milestone | Status |
 |---|---|
 | M0: Skeleton | **Done, merged** (PR #1, 2026-12-07; CI green on `main`) |
-| M1: Workspace, policy, commands | **Done, awaiting human review** (branch `m1-workspace-policy`) |
-| M2–M9 | Not started |
+| M1: Workspace, policy, commands | **Done, merged** (PR #3, 2026-12-07) |
+| M2: Runtime and Planner (CLI) | **Built, smoke test passed; awaiting human review** (branch `m2-runtime-planner`) |
+| M3–M9 | Not started |
+
+---
+
+## M2: Runtime and Planner (CLI) (2026-12-07)
+
+### What was built
+- **Dependency:** `claude-agent-sdk==0.2.190` (approved). It bundles the Claude Code CLI 2.1.337 (~400 MB). The
+  worker image is now ~2 GB in total, including the .NET SDK and Node.
+- **`runtime/base.py`:**
+  - the `AgentRuntime` protocol, with the §6.1 signature plus two keyword arguments:
+    - `command_allowlist`, so the runtime can enforce the allowlist (§6.1 says it must);
+    - an optional `validator` for checks beyond the schema;
+  - `AgentResult` (output, usage, cost, turns, attempts, transcript paths), `RunBudget`, `Usage`;
+  - errors: `AgentRuntimeError`, `AgentOutputError`, `BudgetExceededError`;
+  - `validated_run()`: the single implementation of "validate; on invalid output retry once with the validation
+    error; then fail". Both runtimes use it, and the cost of both attempts is counted.
+- **`runtime/tools.py`:** the only tools agents get: `read_file`, `list_files`, `search_code`, `write_file`,
+  `edit_file`, `run_command`.
+  - Each enforces the M1 `WritePolicy` or `CommandRunner` in our code.
+  - Search and listing skip blocked files, build output and symlinks, so nothing in `.env`, `secrets*` or `.git`
+    can leak through a search.
+  - Refusals come back to the agent as error results and are recorded.
+  - Default per-role tool sets:
+    - Planner, Context: read tools only;
+    - Reviewer: read tools + `run_command`;
+    - Tester, Coder: all six.
+- **`runtime/claude_sdk.py`:** `ClaudeSdkRuntime`, the only module that imports the SDK. Enforcement layers:
+  1. `tools=[]` disables all built-in tools;
+  2. our tools are served through an in-process MCP server, limited to the role;
+  3. `allowed_tools` + `permission_mode="dontAsk"`;
+  4. a blocking `PreToolUse` hook denies anything outside the role (the SDK's own `StructuredOutput` tool is
+     allowed);
+  5. `setting_sources=[]`, so a target repo's `.claude/` settings can't add hooks or instructions.
+
+  It also:
+  - passes structured output via `output_format` (JSON schema with `$ref`s inlined);
+  - takes model, max turns and `max_budget_usd` from config and budget;
+  - maps a budget/turn-limit stop to `BudgetExceededError`;
+  - saves transcripts as `.jsonl.gz` in `transcripts_dir`, with secrets redacted.
+- **`runtime/fake.py`:** `FakeRuntime` with scripted attempts. Scripted tool calls run through the **same**
+  `execute_tool`, so refusals are real. It also enforces cost and turn budgets.
+- **`domain/plan.py`, `domain/task.py`:** the §6.3 `Plan` schema (unknown keys rejected, unique step and AC IDs,
+  at least one step and one AC) and `Task`.
+- **`rules.py`:** §9.3 loader. `general.md` is always loaded; an area file only when the task touches that area;
+  only `Status: active` rules are kept. Each rule has a `rules/<area>.md#<anchor>` ref.
+- **`agents/prompting.py`:**
+  - system prompt = role prompt → `AGENTS.md` → rules → repo map (§12.1). It never contains task text, so it is
+    byte-identical across tasks (cacheable) and untrusted text can't reach it;
+  - untrusted text is wrapped in `<task>` / `<engineer_feedback>` blocks, and closing tags inside it are
+    neutralised.
+- **`agents/planner.py`:**
+  - checks beyond the schema: bugs require `root_cause` with evidence; at least one AC;
+  - supports revision (previous plan + feedback) for M3/M4;
+  - renders the plan as Markdown.
+- **`prompts/planner.md`:** the Planner role prompt.
+- **CLI:** `rezerv-agents plan --repo <git repo> --task-file task.md [--type bug|feature|chore] [--title ...]`.
+  - Clones a workspace `var/workspaces/R-NNNN` and runs the Planner.
+  - Prints Markdown to stdout and a cost/token summary to stderr.
+  - Saves `var/runs/R-NNNN/plan.json` and `plan.md`.
+  - Requires `ANTHROPIC_API_KEY` (§4, before the M4 gateway) and fails cleanly before creating anything if it's
+    missing.
+- `tests/fixtures/tasks/midnight-bug.md`: a realistic bug task for the sample repo.
+
+### Tests (439 total, all passing; no network)
+- **Planner with FakeRuntime (spec done-when):**
+  - a valid `Plan` is produced, and its tool calls really read the workspace;
+  - **the Planner cannot write**: `write_file`, `edit_file`, a new file and `run_command` are all refused, the
+    file is unchanged, and `git` shows no changes;
+  - the Planner can't read `.env`;
+  - invalid output → retry with feedback → success; two invalid outputs → `AgentOutputError`;
+  - a bug plan without `root_cause` is rejected; a feature plan without it is fine;
+  - exceeding the budget raises `BudgetExceededError`;
+  - prompt structure: §12.1 order, a proposed rule is excluded, the system prompt is identical across tasks, and
+    a hostile task can't close its `<task>` block.
+- **Tools:**
+  - reads of `.env`, `secrets*`, `.git`, `..` and absolute paths are refused;
+  - search never returns blocked content, including through symlinks;
+  - the Planner can't write even if a write tool were mistakenly offered;
+  - Tester and Coder write rules apply;
+  - `edit_file` requires a unique match;
+  - extra arguments are rejected;
+  - `run_command` is allowlisted.
+- **ClaudeSdkRuntime (no API calls):**
+  - options: `tools=[]`, `setting_sources=[]`, `dontAsk`, only the role's tools, model, budget, `cwd`, schema;
+  - the hook denies `Bash`, `Read`, `Write`, `Edit`, `Grep`, `WebFetch` and other servers' tools, and allows
+    the role's tools and `StructuredOutput`;
+  - `ResultMessage` → cost, usage and cache tokens; budget subtypes → `BudgetExceededError`;
+  - transcripts are gzipped and redacted.
+- **CLI:** `plan` with an injected FakeRuntime writes `plan.json`/`plan.md` and keeps the workspace; a missing
+  key fails cleanly; a non-git repo is refused.
+
+### Verified against the real SDK/CLI (no model call)
+Running `plan` with a deliberately invalid key started the bundled CLI with all our options and got the API's
+"Invalid API key" error, which we reported cleanly. The saved transcript's init message shows the agent's tools
+were exactly `StructuredOutput, mcp__rezerv__list_files, mcp__rezerv__read_file, mcp__rezerv__search_code`,
+with `permissionMode: dontAsk` and model `claude-opus-5-5`.
+
+### Manual smoke test with the real model: PASSED (2026-12-07)
+Setup (the fixture folder itself is not a git repo):
+```bash
+rm -rf var/sample-repo && mkdir -p var
+rsync -a --exclude bin --exclude obj tests/fixtures/sample-dotnet-repo/ var/sample-repo/
+(cd var/sample-repo && git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@localhost commit -qm init)
+export ANTHROPIC_API_KEY=...        # set in your shell only; never commit or paste it
+uv run rezerv-agents plan --repo var/sample-repo --task-file tests/fixtures/tasks/midnight-bug.md --type bug
+```
+Result (run `R-0001`, `claude-opus-5-5`): **$0.0860**, 4 turns, 1 attempt, 2 tool calls, 0 refusals, 28 s.
+Reported usage: input 4 (cache read 4,650) / output 2,671 tokens.
+
+Plan quality was good:
+- The root cause correctly names `FromLocalTimes` (same `date` for start and end), with line-level evidence.
+- The fix uses a strict `<`, so equal start and end times are still rejected.
+- The acceptance criteria cover 23:00–01:00 (ends the next day), a duration of 2 h, and overlap/touching after
+  midnight. Regression tests cover equal times and same-day windows.
+- Risks (`<=` vs `<`, no windows of 24 h or more, DST) and out-of-scope items are sensible.
+
+**Bug found by the smoke test and fixed:** with the default relative `workspaces_dir` (`var/workspaces`),
+`git clone` ran inside that folder with a relative target, so the clone was nested at
+`var/workspaces/var/workspaces/R-NNNN` and the run crashed. `Workspace.create` now resolves the workspaces
+folder and local source paths to absolute paths first. There is a regression test
+(`test_create_with_relative_paths`).
+
+### Assumptions and decisions (please review)
+1. **Our own tools instead of the SDK's built-ins** (approved). Enforcement is in our code plus the hook, never
+   the prompt.
+2. **Interface extension:** `AgentRuntime.run` takes `command_allowlist` and `validator` in addition to the §6.1
+   parameters.
+3. **Rules before the Context agent exists (M9):** areas are chosen from paths mentioned in the task text and
+   from the area name appearing in it (e.g. "reservation" → `reservations`). This is a stopgap.
+4. **`similar_patterns` completeness** ("must list every match the context step found") can only be checked once
+   the Context step exists (M9). For now the prompt asks the Planner to search for the same pattern itself.
+5. **Retries start a fresh agent session** with the validation feedback appended (no conversation carry-over),
+   consistent with "hand-offs, not transcripts".
+6. **Effort level** is left at the SDK/CLI default; a per-role setting can be added if needed.
+7. **Run IDs** are the next free `R-NNNN` in `var/workspaces` / `var/runs` until M4 adds the database.
+
+### Open questions
+- Reported token usage looks like it may cover only the final turn (input 4 / cache read 4,650 across 4 turns).
+  `cost_usd` comes from the SDK and drives budgets, so it is unaffected. I'll check whether `ResultMessage.usage`
+  is cumulative in M3 before we rely on token counts for reporting.
+- The bundled CLI loads a user's claude.ai connectors when no API key is set. Our CLI always requires
+  `ANTHROPIC_API_KEY`, and the hook denies any non-role tool anyway, but from M4 the gateway token setup should
+  keep this in mind.
 
 ---
 
