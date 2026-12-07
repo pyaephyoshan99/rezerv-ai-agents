@@ -9,8 +9,215 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M2: Runtime and Planner (CLI) | **Done, merged** (PR #4, 2026-12-07; real-model smoke test passed) |
 | M3: Tester, Coder, Reviewer and the loop (CLI) | **Done, merged** (PR #5, 2026-12-07; real-model smoke test passed) |
 | M4a: Persistence, state machine, resumable jobs | **Done, merged** (PR #6, 2026-12-07; real-model smoke test passed) |
-| M4b: Gateway, budgets, kill switch, worker isolation | **Built; awaiting human review** (branch `m4b-gateway`); real-model smoke test pending |
-| M5–M9 | Not started |
+| M4b: Gateway, budgets, kill switch, worker isolation | **Done, merged** (PR #7, 2026-12-07) |
+| M5: GitHub integration | **Built; awaiting human review** (branch `m5-github`); sandbox test needs the GitHub App (`TODO(human)`) |
+| M6–M9 | Not started |
+
+---
+
+## M5: GitHub integration (2026-12-07)
+
+A run on a GitHub repo now ends with its branch pushed and a **draft PR** open. On that PR, allowed people
+can comment `/agent fix <what to change>` for another Coder cycle on the same branch, or `/remember <rule>`
+to save a rule proposal. Merging the PR finishes the run; closing it cancels the run. Runs on a local path
+work exactly as before and end in `DONE` with a local branch.
+
+### What was built
+- **Which runs use GitHub.** `--repo owner/name` (for `run`, `plan` and `submit`) must be listed in
+  `github.repos`. A local path keeps the M4 behaviour.
+- **GitHub App client** (`integrations/github.py`, httpx, no GitHub SDK):
+  - It signs an RS256 JWT for the App and uses an installation token. Each token is limited to **one repo**
+    and to contents, pull requests and issues (write). Tokens are cached and refreshed 5 minutes before they
+    expire.
+  - API version header: `X-GitHub-Api-Version: 2022-11-28`, supported until 2028-03-10.
+  - It creates the draft PR, finds an already-open PR, updates the PR body and posts comments. Error
+    messages carry GitHub's message but never a token.
+  - Webhook signatures are checked with HMAC-SHA256 (`X-Hub-Signature-256`) in constant time. A test uses
+    GitHub's published example.
+- **Git with credentials, safely** (`workspace.py`):
+  - The token reaches git only as an environment variable for that one command (`GIT_CONFIG_*` →
+    `http.<url>.extraHeader`). It is never in argv, a remote URL or `.git/config`.
+  - `push` pushes only the run's own `agent/<run-id>-<slug>` branch, to the same name, and **never
+    forces**. If the remote branch has moved, the push fails with `PushRejectedError` and the run goes to
+    `NEEDS_HUMAN`.
+  - `sync_with_remote` takes in commits a person pushed to the branch, fast-forward only. A rewritten
+    branch raises `BranchDivergedError` and the run goes to `NEEDS_HUMAN`.
+  - If the workspace is gone, `clone_branch` re-creates it from the pushed branch.
+- **Pipeline** (`pipeline.py`):
+  - Intake clones the repo's default branch with the token and reads `.agents/config.yaml` from it. If the
+    config names another base branch, it clones again from that branch.
+  - When the Reviewer approves a GitHub run, a new **`publish`** job runs. It pushes the branch and opens the
+    draft PR titled `[Agent] <task> (<run-id>)`; after a fix, it updates the PR body and posts a comment. The
+    run then moves `REVIEWING → PR_OPEN`. If the job is retried, it reuses the open PR instead of opening a
+    second one.
+  - The **PR body** (§8.2) has:
+    - the approved plan and who approved it;
+    - a table of acceptance criteria and the tests that cover them;
+    - ground truth: baseline, fail-first, and build/tests/static checks after the change;
+    - the Reviewer's verdict and issues;
+    - the fixes requested on the PR;
+    - the cost per stage;
+    - the Asana link ("none (CLI run)" until M6).
+
+    Agent and task text in it cannot @-mention anyone.
+  - **`/agent fix`**:
+    1. The run moves `PR_OPEN → CODING`.
+    2. The workspace syncs with the remote branch.
+    3. The Coder gets the instruction as a delimited `<fix_request>` block, then the build, tests and static
+       checks run. The Reviewer also sees the instruction, and the change it asked for counts as in scope.
+    4. The branch is published, the PR body is updated, and a comment is posted.
+    5. The run moves back to `PR_OPEN`.
+
+    Each fix gets its own round limit (`1 + max_review_rounds`), and the run budget still caps the total.
+    The changed-path guard checks only the Coder's changes from where the fix started, so commits a person
+    pushed are not blamed on the Coder.
+  - A job whose run was moved by someone else while it ran now ends cleanly instead of crashing the runner.
+    For example, the PR is merged during an `/agent fix`: the stage results are kept and the job finishes
+    as failed with the reason. This bug was found by a test during M5 and fixed.
+- **Webhooks** (`api/github_webhooks.py`, `api/app.py`): `POST /webhooks/github`, served by `serve` on
+  `github.webhook_host:webhook_port` (127.0.0.1:8788).
+  - **Checks:** the body is at most 5 MiB (413 otherwise) and the signature must match (401 otherwise).
+    Repos not in `github.repos` are ignored. Each `X-GitHub-Delivery` is processed once; if processing
+    fails, the delivery is forgotten so GitHub's redelivery can retry it.
+  - **`pull_request` closed** on an agent PR: merged → `DONE`, closed → `CANCELLED`, and the workspace is
+    removed (only from inside `workspaces_dir`). If an `/agent fix` is running, the run goes to
+    `NEEDS_HUMAN` and the workspace is kept.
+  - **`issue_comment` created** on an agent PR:
+    - `/agent fix <instruction>` and `/remember <rule>` are recognised only at the start of the comment.
+    - Only logins in `github.allowed_users` may use them; anyone else gets a polite reply and nothing
+      happens.
+    - Comments from bots, including this App, are ignored.
+    - An empty, too long (over 4,000 characters) or badly timed command gets a reply explaining why.
+- **`/remember`** saves a row in `rule_proposals` with status `new`. Reviewing proposals is M8.
+- Migration `0003`: `webhook_deliveries`, `rule_proposals`, and an index on `runs(repo, pr_number)`.
+- **CLI:**
+  - `run`/`resume`/`plan` publish GitHub runs. `run` exits 0 at `PR_OPEN` and prints the PR link.
+  - `serve` also serves the webhook endpoint.
+  - The GitHub App's credentials are checked **before** any run is created.
+  - `show` and the summaries say "pushed; PR #n".
+- Log redaction now also covers the newer `ghs_<app id>_<JWT>` installation-token format, JWTs and
+  `Authorization: Basic` headers.
+- New direct dependency: `pyjwt[crypto]` (approved). PyJWT 2.15.1 and cryptography were already in
+  `uv.lock` as indirect dependencies, so nothing new is installed.
+- Prompts: `coder.md` and `reviewer.md` now describe `<fix_request>` as untrusted data.
+
+### How to run
+Settings (environment or `--config` YAML). **No secrets in them:**
+```bash
+export REZERV_GITHUB__APP_ID=...                       # TODO(human): the App's ID (or client ID)
+export REZERV_GITHUB__REPOS='["<org>/<sandbox-repo>"]'  # TODO(human): §17 item 5
+export REZERV_GITHUB__ALLOWED_USERS='["<login>"]'      # TODO(human): who may use /agent fix, /remember
+```
+Secrets, in your shell only:
+```bash
+export GITHUB_APP_PRIVATE_KEY_FILE=/path/outside/the/repo/app.private-key.pem
+export GITHUB_WEBHOOK_SECRET=...                       # any long random string
+export ANTHROPIC_API_KEY=...
+```
+Then:
+```bash
+uv run rezerv-agents db upgrade                         # applies 0003
+uv run rezerv-agents run --repo <org>/<sandbox-repo> --task-file tests/fixtures/tasks/midnight-bug.md --type bug
+uv run rezerv-agents serve                              # in another terminal: webhooks + jobs
+gh extension install cli/gh-webhook                     # once
+gh webhook forward --repo=<org>/<sandbox-repo> --events=issue_comment,pull_request \
+  --url=http://127.0.0.1:8788/webhooks/github --secret="$GITHUB_WEBHOOK_SECRET"
+```
+GitHub's docs page for `gh webhook forward` doesn't list `--secret`. Check `gh webhook forward --help`.
+Unsigned deliveries are refused with 401 by design. Only one person at a time can forward a repo's webhooks.
+
+### Manual sandbox test (`TODO(human)`, §17 item 5): not run yet
+1. Create a GitHub App:
+   - Repository permissions: Contents read/write, Pull requests read/write, Issues read/write, Checks read
+     (Metadata read is automatic).
+   - Events: Issue comment, Pull request.
+   - The App's own webhook can stay inactive while `gh webhook forward` is used.
+2. Install the App on the sandbox repo only, and generate a private key. Keep the `.pem` outside every repo.
+3. Push the contents of `tests/fixtures/sample-dotnet-repo` (including `.agents/`) to the sandbox repo's
+   `main`.
+4. Run the commands above. Then check:
+   - a draft PR `[Agent] … (R-x)` appears with the body described above;
+   - commenting `/agent fix add a comment explaining the midnight rollover` gives a reply, then a new commit
+     and an updated body;
+   - merging the PR moves the run to `DONE` (`rezerv-agents show R-x`);
+   - a comment from a login not on the allowlist gets the polite refusal.
+5. Branch protection on the sandbox (`TODO(human)`, §8.2): require CI and 1 human approval, and don't let
+   the App bypass it.
+
+### Tests (767 total, all passing; no network)
+- `test_github_client.py` (27):
+  - the JWT's claims and lifetime;
+  - installation tokens are limited to one repo and its permissions, cached, refreshed in time, and refused
+    for repos not in the list;
+  - the draft PR request; body truncation; finding an open PR;
+  - errors carry GitHub's message without a token; network errors;
+  - credentials: loading and every missing case, and secrets don't appear in `repr`;
+  - the allowlist is case-insensitive; repo names are validated;
+  - the git auth header; GitHub's signature example and bad signatures;
+  - the new token format is redacted.
+- `test_workspace_remote.py` (18):
+  - push and fast-forward push; credentials never land in `.git/config`;
+  - **the push is never forced** when the remote moved, and the remote is unchanged;
+  - **only the run's own branch is pushed** (6 forged names refused), and nothing is pushed when another
+    branch is checked out;
+  - sync takes in a person's commit, and refuses a diverged branch or a dirty workspace;
+  - `clone_branch`; named base branch; clone errors.
+- `test_github_webhooks.py` (35), using the payloads in `tests/fixtures/github/`:
+  - bad, missing and tampered signatures; ping; other repos; missing headers and bad JSON; 413;
+  - redelivery; a failed delivery can be retried;
+  - merged, closed, merged during a fix, and an already-finished run;
+  - other PRs, other actions, and a workspace outside `workspaces_dir` that must not be removed;
+  - `/agent fix`: allowed, not allowed, bots, busy, empty, too long; fix numbers and rounds continue across
+    fixes;
+  - `/remember`: allowed and not allowed; no command; other PRs, issues and edited comments;
+  - a failed reply doesn't undo the fix; command parsing; the HTTP endpoint.
+- `test_github_pipeline.py` (11), against a local bare remote:
+  - the whole path: draft PR → a person pushes to the branch → `/agent fix` → PR updated → merged;
+  - a lost workspace is re-created;
+  - the push is rejected and never forced; a GitHub API failure → `NEEDS_HUMAN` with the work pushed;
+  - a retried publish reuses the open PR; GitHub not set up → `FAILED`;
+  - a manual-only task leaves no workspace; the base branch comes from the repo config;
+  - each fix gets its own round limit; a PR merged while a fix runs doesn't crash the runner; cycle
+    payloads.
+- `test_cli_github.py` (5):
+  - `run --repo owner/name` → draft PR (real `GitHubClient` with a mock transport, real JWT);
+  - missing credentials stop before any run is created;
+  - an unknown repo name is explained;
+  - `serve`'s webhook endpoint answers a signed ping with 200 and an unsigned one with 401;
+  - no GitHub client without GitHub.
+- `test_github_reporting.py` (7): no @-mentions or table breaks from agent text; title format; `PR_OPEN`
+  exits 0; `<fix_request>` is delimited and a closing tag inside it is neutralised; the Reviewer treats the
+  fix as in scope.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` (58 files) and pytest (767) all pass, with Docker present.
+- The real CLI's `run --help` shows the new `--repo` text. Settings load from the `REZERV_GITHUB__*`
+  variables.
+
+### Assumptions and decisions (please review)
+- **Only `serve` receives webhooks.** `run`/`resume`/`plan` publish the PR and stop at `PR_OPEN`, and
+  `serve` handles `/agent fix`, `/remember` and the merge.
+- **The Tester doesn't run again for `/agent fix`.** The service re-runs build, tests and static checks
+  (I read "TESTS re-run" in §5 as the ground-truth tests). The Coder can't change tests, so a fix that
+  needs new tests is explained in the Coder's notes instead.
+- **A PR merged or closed while a fix runs** moves the run to `NEEDS_HUMAN` (§5 doesn't cover this case).
+  The workspace is kept.
+- **The PR stays a draft.** A person marks it ready for review, and nothing merges automatically.
+- **Commits a person pushes to the agent branch are kept** (fast-forward). If the branch is rewritten
+  (force-pushed), the run goes to `NEEDS_HUMAN`.
+- Installation tokens ask for contents, pull requests and issues (write). If the App lacks one of these
+  permissions, token creation fails with GitHub's message.
+- The webhook fixtures are hand-built from GitHub's documented payloads. Replace them with recordings from
+  the sandbox once the App exists.
+- `/remember` doesn't run the Rule Drafter or evals yet. It only saves the proposal (M8).
+- Webhook replies are posted as the App, so they appear as `<app-name>[bot]`.
+
+### Open questions
+- Should `/agent fix` also be allowed on a run in `NEEDS_HUMAN` whose PR is still open (for example after a
+  push was rejected)? Today it is refused, so a person continues by hand.
+- Should a fix that adds behaviour get new tests from the Tester first, as the original run did?
+- Still open from M4a: the Coder-round counting question and regression-guard tests.
+- The `dotnet format` CI flake from M4a (`DOTNET_ROOT`) is still waiting for your decision.
 
 ---
 

@@ -24,7 +24,16 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from rezerv_agents.db.engine import make_sessionmaker
-from rezerv_agents.db.models import JobRow, PlanRow, RunEventRow, RunRow, SettingRow, StageResultRow
+from rezerv_agents.db.models import (
+    JobRow,
+    PlanRow,
+    RuleProposalRow,
+    RunEventRow,
+    RunRow,
+    SettingRow,
+    StageResultRow,
+    WebhookDeliveryRow,
+)
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.run import (
     Decision,
@@ -40,7 +49,7 @@ from rezerv_agents.domain.run import (
 from rezerv_agents.domain.task import Task
 from rezerv_agents.logs import get_logger
 from rezerv_agents.runtime.base import Usage
-from rezerv_agents.statemachine import RunState, check_transition
+from rezerv_agents.statemachine import TERMINAL, RunState, check_transition
 
 SYSTEM = "system"
 KILL_SWITCH_KEY = "kill_switch"
@@ -70,6 +79,16 @@ class NotAwaitingApprovalError(StoreError):
 
 class NoPlanError(StoreError):
     pass
+
+
+class NotPrOpenError(StoreError):
+    """An `/agent fix` arrived while the run is not waiting on its open PR."""
+
+
+@dataclass(frozen=True)
+class FixRequest:
+    number: int  # 1 for the first `/agent fix` of a run
+    first_round: int  # the Coder round this fix starts at (rounds keep counting across fixes)
 
 
 def default_worker_id() -> str:
@@ -397,6 +416,155 @@ class RunStore:
                 session.add(JobRow(run_id=run_id, kind="plan", payload={}, status="queued", attempts=0))
             else:
                 self._transition(session, row, RunState.CANCELLED, actor, "stopped at plan approval")
+            await session.flush()
+            await session.refresh(row)
+            return _run(row)
+
+    # ------------------------------------------------------------------ GitHub (M5)
+
+    async def find_run_by_pr(self, repo: str, pr_number: int) -> Run | None:
+        async with self._sessions() as session:
+            row = (
+                await session.execute(
+                    select(RunRow)
+                    .where(RunRow.repo == repo, RunRow.pr_number == pr_number)
+                    .order_by(RunRow.number.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return _run(row) if row is not None else None
+
+    async def record_delivery(self, delivery_id: str, *, source: str, event: str) -> bool:
+        """Remember a webhook delivery. False if it was seen before (a redelivery: do nothing)."""
+        async with self._sessions() as session, session.begin():
+            inserted = (
+                await session.execute(
+                    pg_insert(WebhookDeliveryRow)
+                    .values(delivery_id=delivery_id, source=source, event=event, outcome="processing")
+                    .on_conflict_do_nothing(index_elements=[WebhookDeliveryRow.delivery_id])
+                    .returning(WebhookDeliveryRow.delivery_id)
+                )
+            ).scalar_one_or_none()
+            return inserted is not None
+
+    async def finish_delivery(self, delivery_id: str, outcome: str) -> None:
+        async with self._sessions() as session, session.begin():
+            await session.execute(
+                update(WebhookDeliveryRow)
+                .where(WebhookDeliveryRow.delivery_id == delivery_id)
+                .values(outcome=outcome[:2000])
+            )
+
+    async def forget_delivery(self, delivery_id: str) -> None:
+        """Processing failed: let GitHub's redelivery try again."""
+        async with self._sessions() as session, session.begin():
+            row = await session.get(WebhookDeliveryRow, delivery_id)
+            if row is not None:
+                await session.delete(row)
+
+    async def delivery_outcome(self, delivery_id: str) -> str | None:
+        async with self._sessions() as session:
+            row = await session.get(WebhookDeliveryRow, delivery_id)
+            return row.outcome if row is not None else None
+
+    async def add_rule_proposal(
+        self, *, repo: str, text: str, proposed_by: str, source_run_id: str | None
+    ) -> int:
+        async with self._sessions() as session, session.begin():
+            row = RuleProposalRow(
+                repo=repo, text=text, proposed_by=proposed_by, source_run_id=source_run_id, status="new"
+            )
+            session.add(row)
+            await session.flush()
+            return row.id
+
+    async def rule_proposals(self, repo: str | None = None) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            query = select(RuleProposalRow).order_by(RuleProposalRow.id)
+            if repo is not None:
+                query = query.where(RuleProposalRow.repo == repo)
+            return [
+                {
+                    "id": r.id,
+                    "repo": r.repo,
+                    "text": r.text,
+                    "proposed_by": r.proposed_by,
+                    "source_run_id": r.source_run_id,
+                    "status": r.status,
+                }
+                for r in (await session.execute(query)).scalars()
+            ]
+
+    async def request_fix(self, run_id: str, *, actor: str, instruction: str, source: str) -> FixRequest:
+        """`/agent fix`: record the instruction, move ``PR_OPEN -> CODING``, queue the Coder. Atomic."""
+        async with self._sessions() as session, session.begin():
+            row = await self._locked_run(session, run_id)
+            if row.state != RunState.PR_OPEN.value:
+                raise NotPrOpenError(f"{run_id} is {row.state}, not waiting on its open PR")
+            stats = (
+                await session.execute(
+                    select(StageResultRow.stage, func.max(StageResultRow.attempt))
+                    .where(
+                        StageResultRow.run_id == run_id,
+                        StageResultRow.stage.in_(("coding", "fix_request")),
+                    )
+                    .group_by(StageResultRow.stage)
+                )
+            ).all()
+            highest: dict[str, int | None] = {str(stage): attempt for stage, attempt in stats}
+            fix = FixRequest(
+                number=int(highest.get("fix_request") or 0) + 1,
+                first_round=int(highest.get("coding") or 0) + 1,
+            )
+            session.add(
+                StageResultRow(
+                    run_id=run_id,
+                    stage="fix_request",
+                    attempt=fix.number,
+                    status="ok",
+                    summary=instruction[:500],
+                    output_json={"instruction": instruction, "requested_by": actor, "source": source},
+                    cost_usd=0,
+                    turns=0,
+                    usage_json=Usage().model_dump(),
+                    started_at=datetime.now(UTC),
+                )
+            )
+            self._transition(session, row, RunState.CODING, actor, f"/agent fix #{fix.number} requested")
+            session.add(
+                JobRow(
+                    run_id=run_id,
+                    kind="code",
+                    payload={"round": fix.first_round, "first_round": fix.first_round, "fix": fix.number},
+                    status="queued",
+                    attempts=0,
+                )
+            )
+            return fix
+
+    async def close_pr(self, run_id: str, *, merged: bool, actor: str) -> Run | None:
+        """The run's PR was merged or closed. Returns the run if its state changed.
+
+        ``PR_OPEN`` moves to ``DONE`` (merged) or ``CANCELLED``. A run busy with an `/agent fix` moves to
+        ``NEEDS_HUMAN`` (its job then finds the run moved and stops). Finished runs are left alone.
+        """
+        what = "merged" if merged else "closed without merging"
+        async with self._sessions() as session, session.begin():
+            row = await self._locked_run(session, run_id)
+            state = RunState(row.state)
+            if state == RunState.PR_OPEN:
+                to = RunState.DONE if merged else RunState.CANCELLED
+                self._transition(session, row, to, actor, f"PR #{row.pr_number} {what}")
+            elif state in TERMINAL:
+                return None
+            else:
+                self._transition(
+                    session,
+                    row,
+                    RunState.NEEDS_HUMAN,
+                    actor,
+                    f"PR #{row.pr_number} was {what} while the run was {state.value}",
+                )
             await session.flush()
             await session.refresh(row)
             return _run(row)

@@ -1,4 +1,4 @@
-"""Human-readable views of a run, built from what the database holds (used by the CLI)."""
+"""Human-readable views of a run, built from what the database holds (CLI output, PR bodies and comments)."""
 
 from __future__ import annotations
 
@@ -6,15 +6,18 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.results import Review, TestResult
 from rezerv_agents.domain.run import PlanVersion, Run, RunEvent, StageResult, cost_by_stage, total_usage
 from rezerv_agents.gateway.store import LlmCall
 from rezerv_agents.runtime.base import Usage
 from rezerv_agents.statemachine import RunState
 
-# Exit codes for commands that drive a run: 0 done or cancelled, 1 failed, 3 needs a human, 4 still open.
+# Exit codes for commands that drive a run: 0 done, cancelled or PR open; 1 failed; 3 needs a human;
+# 4 still open.
 EXIT_CODES: dict[RunState, int] = {
     RunState.DONE: 0,
+    RunState.PR_OPEN: 0,
     RunState.CANCELLED: 0,
     RunState.FAILED: 1,
     RunState.NEEDS_HUMAN: 3,
@@ -60,7 +63,8 @@ def render_summary(run: Run, results: list[StageResult], saved: Path | None = No
     by_stage = ", ".join(f"{stage} ${cost:.4f}" for stage, cost in cost_by_stage(results).items())
     lines = ["", f"Run {run.id}: {run.state.value.upper()}: {run.reason}"]
     if run.branch:
-        lines.append(f"Branch: {run.branch} (local only, nothing pushed)")
+        where = f"pushed; PR #{run.pr_number}" if run.pr_number else "local only, nothing pushed"
+        lines.append(f"Branch: {run.branch} ({where})")
     if run.workspace:
         lines.append(f"Workspace: {run.workspace}")
     made = commits(results)
@@ -139,3 +143,106 @@ def run_record(
         "plans": [p.model_dump(mode="json") for p in plans],
         "events": [e.model_dump(mode="json") for e in events],
     }
+
+
+# ---------------------------------------------------------------------------------------------- GitHub (M5)
+
+COMMANDS_HELP = (
+    "Comment `/agent fix <what to change>` to ask the agents for a change on this branch, or "
+    "`/remember <rule>` to propose a team rule. Only allowlisted users can use these commands."
+)
+
+
+def safe_md(text: str) -> str:
+    """Agent and task text going into GitHub: no @-mentions (they would notify people), no HTML comments."""
+    return text.replace("@", "@\u200b").replace("<!--", "&lt;!--")
+
+
+def _cell(text: str) -> str:
+    return safe_md(" ".join(text.split())).replace("|", "\\|")
+
+
+def _fenced(text: str) -> str:
+    return "~~~text\n" + text.replace("~~~", "~ ~ ~").strip() + "\n~~~"
+
+
+def pr_title(run: Run) -> str:
+    return f"[Agent] {' '.join(run.task.title.split())} ({run.id})"[:256]
+
+
+def render_pr_body(run: Run, plan: Plan, approved_by: str | None, results: list[StageResult]) -> str:
+    """The draft PR's body (section 8.2): plan, acceptance criteria -> tests, ground truth, review, cost."""
+    lines = [
+        f"> Opened by **rezerv-agents** for run **{run.id}**. "
+        "A person reviews and merges it; the agents never merge.",
+        "",
+        f"**Task:** {safe_md(run.task.title)} · **Type:** {run.task.task_type} · "
+        f"**Asana:** {_asana_link(run)}",
+        "",
+        "## Approved plan" + (f" (approved by {safe_md(approved_by)})" if approved_by else ""),
+        "",
+        safe_md(plan.summary),
+        "",
+    ]
+    lines += [f"{step.id}. {safe_md(step.description)}" for step in plan.steps]
+
+    tests_out = _latest_output(results, "testing")
+    tests = TestResult.model_validate(tests_out).tests_added if tests_out else []
+    lines += ["", "## Acceptance criteria → tests", "", "| AC | Criterion | Tests |", "|---|---|---|"]
+    for ac in plan.acceptance_criteria:
+        covering = [f"`{_cell(t.name)}`" for t in tests if ac.id in t.covers]
+        lines.append(f"| {ac.id} | {_cell(ac.description)} | {', '.join(covering) or '_none_'} |")
+
+    lines += ["", "## Ground truth (run by the service, not by an agent)", ""]
+    baseline = next((r for r in results if r.stage == "baseline"), None)
+    if baseline is not None:
+        lines.append(f"- Base branch before the change: {safe_md(baseline.summary)}")
+    fail_first = next((r for r in reversed(results) if r.stage == "fail_first" and r.ok), None)
+    if fail_first is not None:
+        lines.append(f"- New tests before the change: {safe_md(fail_first.summary)}")
+    checks = next((r for r in reversed(results) if r.stage == "checks" and r.ok), None)
+    if checks is not None and checks.ground_truth:
+        lines += ["- After the change:", "", _fenced(str(checks.ground_truth.get("check_results", "")))]
+
+    review_out = _latest_output(results, "reviewing")
+    if review_out is not None:
+        review = Review.model_validate(review_out)
+        lines += ["", "## Reviewer (agent)", "", f"**{review.verdict}**: {safe_md(review.summary)}"]
+        for issue in review.issues:
+            where = f"{issue.path}:{issue.line}" if issue.line else issue.path
+            lines.append(f"- [{issue.severity}] `{_cell(where)}`: {_cell(issue.description)}")
+
+    fixes = [r for r in results if r.stage == "fix_request" and r.output]
+    if fixes:
+        lines += ["", "## Changes requested on this PR", ""]
+        for fix in fixes:
+            output = fix.output or {}
+            who = str(output.get("requested_by", "")).removeprefix("github:")
+            lines.append(f"{fix.attempt}. {_cell(str(output.get('instruction', '')))} (by {safe_md(who)})")
+
+    by_stage = ", ".join(f"{stage} ${cost:.2f}" for stage, cost in cost_by_stage(results).items())
+    lines += [
+        "",
+        "## Cost",
+        "",
+        f"${total_cost(results):.2f}" + (f" ({by_stage})" if by_stage else ""),
+        "",
+        "---",
+        COMMANDS_HELP,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_fix_comment(run: Run, results: list[StageResult], fix_number: int, sha: str) -> str:
+    code = next((r for r in reversed(results) if r.stage == "coding" and r.ok), None)
+    summary = safe_md(code.summary) if code is not None else "no summary"
+    return (
+        f"Pushed `{sha[:10]}` for `/agent fix` #{fix_number} ({run.id}): {summary}\n\n"
+        "Build, tests and static checks pass, and the Reviewer agent approved. The PR description is updated."
+    )
+
+
+def _asana_link(run: Run) -> str:
+    if run.asana_task_gid:
+        return f"https://app.asana.com/0/0/{run.asana_task_gid}"
+    return "none (CLI run)"

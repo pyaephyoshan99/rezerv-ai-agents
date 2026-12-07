@@ -1,4 +1,4 @@
-"""Run the gateway app inside the control service's event loop, bound to localhost only."""
+"""Run a FastAPI app (the gateway, the webhook API) inside the control service's event loop."""
 
 from __future__ import annotations
 
@@ -50,3 +50,6 @@ class GatewayServer:
         if self._task is not None:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(self._task)
+
+
+LocalServer = GatewayServer  # the same helper serves the webhook API (``api/app.py``)

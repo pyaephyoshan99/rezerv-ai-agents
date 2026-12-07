@@ -1,0 +1,7 @@
+{
+  "zen": "Keep it logically awesome.",
+  "hook_id": 30,
+  "hook": {"type": "App", "id": 30, "active": true, "events": ["issue_comment", "pull_request"]},
+  "repository": {"id": 1001, "name": "sandbox", "full_name": "acme/sandbox", "private": true},
+  "sender": {"login": "alice", "id": 2001, "type": "User"}
+}

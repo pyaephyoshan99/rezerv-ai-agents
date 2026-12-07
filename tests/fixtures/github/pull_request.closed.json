@@ -1,0 +1,21 @@
+{
+  "action": "closed",
+  "number": 42,
+  "pull_request": {
+    "url": "https://api.github.com/repos/acme/sandbox/pulls/42",
+    "html_url": "https://github.com/acme/sandbox/pull/42",
+    "number": 42,
+    "state": "closed",
+    "title": "[Agent] Bookings crossing midnight fail (R-0001)",
+    "user": {"login": "rezerv-agents[bot]", "id": 3001, "type": "Bot"},
+    "draft": true,
+    "merged": true,
+    "merged_at": "2026-12-07T10:00:00Z",
+    "merged_by": {"login": "alice", "id": 2001, "type": "User"},
+    "head": {"label": "acme:agent/R-0001-bookings-crossing-midnight-fail", "ref": "agent/R-0001-bookings-crossing-midnight-fail", "sha": "0123456789abcdef0123456789abcdef01234567"},
+    "base": {"label": "acme:main", "ref": "main", "sha": "89abcdef0123456789abcdef0123456789abcdef"}
+  },
+  "repository": {"id": 1001, "name": "sandbox", "full_name": "acme/sandbox", "private": true},
+  "sender": {"login": "alice", "id": 2001, "type": "User"},
+  "installation": {"id": 777}
+}

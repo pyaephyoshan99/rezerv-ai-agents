@@ -10,7 +10,9 @@ M4b tables (the LLM gateway):
 - ``llm_calls``: every model call with tokens and cost. Budgets are sums over it (no separate counter that
   could drift); the limits live in config.
 
-``rule_proposals`` arrives with M8.
+M5 tables (GitHub):
+- ``webhook_deliveries``: each GitHub delivery ID is processed once (GitHub redelivers);
+- ``rule_proposals``: ``/remember`` requests, saved with status ``new``. Reviewing them is M8 (section 9.4).
 Schema changes go through Alembic migrations in ``db/migrations``.
 """
 
@@ -52,7 +54,10 @@ def _now() -> Mapped[datetime]:
 
 class RunRow(Base):
     __tablename__ = "runs"
-    __table_args__ = (CheckConstraint(f"state IN ({STATES_SQL})", name="runs_state_valid"),)
+    __table_args__ = (
+        CheckConstraint(f"state IN ({STATES_SQL})", name="runs_state_valid"),
+        Index("runs_repo_pr", "repo", "pr_number"),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)  # R-0005
     number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
@@ -190,4 +195,33 @@ class LlmCallRow(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cost_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False), nullable=False, default=0)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = _now()
+
+
+class WebhookDeliveryRow(Base):
+    """A webhook delivery already handled (``X-GitHub-Delivery``). Redeliveries are ignored."""
+
+    __tablename__ = "webhook_deliveries"
+
+    delivery_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)  # github (asana from M6)
+    event: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    received_at: Mapped[datetime] = _now()
+
+
+class RuleProposalRow(Base):
+    """A team rule someone asked the agents to remember (section 9.4). Reviewed and turned into PRs in M8."""
+
+    __tablename__ = "rule_proposals"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    repo: Mapped[str] = mapped_column(Text, nullable=False)
+    area: Mapped[str | None] = mapped_column(String(100))
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
+    proposed_by: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="new")
+    eval_result_json: Mapped[dict[str, Any] | None] = mapped_column()
+    pr_number: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _now()
