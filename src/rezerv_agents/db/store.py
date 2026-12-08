@@ -248,6 +248,22 @@ class RunStore:
             ).scalars()
             return [_run(r) for r in rows]
 
+    async def runs_with_cost(
+        self, *, limit: int = 50, states: Sequence[RunState] | None = None
+    ) -> list[tuple[Run, float]]:
+        """Newest runs (optionally only in ``states``) with their total cost, in one query."""
+        cost = (
+            select(func.coalesce(func.sum(StageResultRow.cost_usd), 0))
+            .where(StageResultRow.run_id == RunRow.id)
+            .scalar_subquery()
+        )
+        query = select(RunRow, cost).order_by(RunRow.number.desc()).limit(limit)
+        if states is not None:
+            query = query.where(RunRow.state.in_([s.value for s in states]))
+        async with self._sessions() as session:
+            rows = (await session.execute(query)).all()
+            return [(_run(row), float(total)) for row, total in rows]
+
     async def events(self, run_id: str) -> list[RunEvent]:
         async with self._sessions() as session:
             rows = (
@@ -494,7 +510,7 @@ class RunStore:
     ) -> int:
         async with self._sessions() as session, session.begin():
             row = RuleProposalRow(
-                repo=repo, text=text, proposed_by=proposed_by, source_run_id=source_run_id, status="new"
+                repo=repo, text=text, proposed_by=proposed_by, source_run_id=source_run_id, status="proposed"
             )
             session.add(row)
             await session.flush()

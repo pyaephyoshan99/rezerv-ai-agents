@@ -26,6 +26,7 @@ from rezerv_agents.domain.run import Run
 from rezerv_agents.integrations.asana import AsanaClient, AsanaError
 from rezerv_agents.integrations.asana_events import AsanaEvents
 from rezerv_agents.logs import get_logger
+from rezerv_agents.reporting import pr_url
 from rezerv_agents.statemachine import RunState, asana_status
 
 MAX_EVENT_ATTEMPTS = 5
@@ -228,9 +229,7 @@ class AsanaSync:
     def _pr_url(self, run: Run) -> str:
         if run.pr_number is None:
             return "(no PR number recorded)"
-        if self._settings.github.is_github_repo(run.repo):
-            return f"{self._settings.github.git_url.rstrip('/')}/{run.repo}/pull/{run.pr_number}"
-        return f"PR #{run.pr_number} on {run.repo}"
+        return pr_url(self._settings.github, run) or f"PR #{run.pr_number} on {run.repo}"
 
     def _console_link(self, run: Run) -> str:
         base = self._settings.asana.console_url

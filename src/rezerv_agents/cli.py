@@ -812,6 +812,73 @@ def kill_switch(
     typer.echo(f"kill switch {label}{who}")
 
 
+# ---------------------------------------------------------------------------------------------- Console
+
+
+def is_loopback(host: str) -> bool:
+    import ipaddress
+
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+@app.command("console")
+def console_command(
+    ctx: typer.Context,
+    port: Annotated[int | None, typer.Option("--port", help="Port (default: console.port, 8790).")] = None,
+) -> None:
+    """Serve the Agent Console (approvals, runs, kill switch) on this machine until Ctrl-C.
+
+    Needs only the database: no Claude, GitHub or Asana credentials. There is no login until company SSO is
+    configured, so it listens on a loopback address only, and acts as the OS user who started it.
+    """
+    import signal
+
+    settings: Settings = ctx.obj.settings
+    host = settings.console.host
+    if not is_loopback(host):
+        raise _fail(
+            ValueError(
+                f"console.host is {host!r}: until company SSO is configured the Console only listens on "
+                "127.0.0.1 / localhost"
+            )
+        )
+    actor = f"console:{_actor()}"
+
+    async def main(store: RunStore) -> None:
+        from rezerv_agents.api.console import create_console_app
+        from rezerv_agents.gateway.server import LocalServer
+        from rezerv_agents.gateway.store import GatewayStore
+
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        static_dir = settings.console.static_dir
+        console_app = create_console_app(
+            store=store,
+            gateway=GatewayStore(store.engine),
+            settings=settings,
+            actor=actor,
+            static_dir=static_dir,
+        )
+        listen = settings.console.port if port is None else port
+        async with LocalServer(console_app, host=host, port=listen) as url:
+            _notify(f"Agent Console at {url}/ (acting as {actor}; Ctrl-C to stop)")
+            if not (static_dir / "index.html").is_file():
+                _notify(f"the UI is not built ({static_dir}): cd console && npm ci && npm run build")
+            await stop.wait()
+
+    try:
+        asyncio.run(_with_store(settings, main))
+    except DatabaseUnavailableError as exc:
+        raise _fail(exc) from exc
+
+
 # ---------------------------------------------------------------------------------------------- Asana
 
 asana_app = typer.Typer(help="Asana integration: check the setup, manage the webhook.", no_args_is_help=True)

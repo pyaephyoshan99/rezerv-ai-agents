@@ -11,7 +11,7 @@ Then:
   removed). A run busy with an `/agent fix` goes to ``NEEDS_HUMAN``.
 - ``issue_comment`` created on an agent PR, starting with a command:
   - ``/agent fix <instruction>`` -> a new Coder cycle on the same branch (``RunStore.request_fix``);
-  - ``/remember <rule>`` -> a ``rule_proposals`` row (status ``new``; reviewed in M8).
+  - ``/remember <rule>`` -> a ``rule_proposals`` row (status ``proposed``; reviewed in M8).
   Only logins in ``github.allowed_users`` may use them; others get a short reply and nothing happens.
   Comments from bots (including this App) are ignored.
 
