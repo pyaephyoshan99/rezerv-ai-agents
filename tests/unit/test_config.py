@@ -87,3 +87,22 @@ def test_git_and_workspace_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.workspaces_dir == Path("var/workspaces")
     monkeypatch.setenv("REZERV_GIT__AUTHOR_NAME", "rezerv-bot")
     assert Settings().git.author_name == "rezerv-bot"
+
+
+def test_asana_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REZERV_ASANA__PROJECT_GID", "7001")
+    monkeypatch.setenv(
+        "REZERV_ASANA__FIELDS", '{"agent_status": "1", "repo": "2", "risk": "3", "run_id": "4"}'
+    )
+    monkeypatch.setenv("REZERV_ASANA__ALLOWED_USERS", '["2001"]')
+    monkeypatch.setenv("REZERV_ASANA__REPOS", '{"Backend": "rezerv/rezerv-backend"}')
+    settings = Settings()
+    assert settings.asana.enabled
+    assert settings.asana.fields is not None
+    assert settings.asana.fields.run_id == "4"
+    assert settings.asana.is_allowed("2001")
+    assert settings.asana.repos == {"Backend": "rezerv/rezerv-backend"}
+
+
+def test_asana_is_off_by_default() -> None:
+    assert not Settings().asana.enabled

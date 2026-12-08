@@ -13,6 +13,12 @@ M4b tables (the LLM gateway):
 M5 tables (GitHub):
 - ``webhook_deliveries``: each GitHub delivery ID is processed once (GitHub redelivers);
 - ``rule_proposals``: ``/remember`` requests, saved with status ``new``. Reviewing them is M8 (section 9.4).
+
+M6 tables (Asana):
+- ``asana_inbox``: Asana events (webhook or Events API), stored first and processed afterwards, because Asana
+  wants a webhook answer within seconds. Events have no ID, so ``dedupe_key`` is the SHA-256 of the event;
+- ``asana_outbox``: one row per state change of an Asana run, written in the same transaction as the change.
+  A sender sets the task's fields and posts comments in order, retrying when Asana is unavailable.
 Schema changes go through Alembic migrations in ``db/migrations``.
 """
 
@@ -57,6 +63,7 @@ class RunRow(Base):
     __table_args__ = (
         CheckConstraint(f"state IN ({STATES_SQL})", name="runs_state_valid"),
         Index("runs_repo_pr", "repo", "pr_number"),
+        Index("runs_asana_task", "asana_task_gid"),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)  # R-0005
@@ -225,3 +232,57 @@ class RuleProposalRow(Base):
     eval_result_json: Mapped[dict[str, Any] | None] = mapped_column()
     pr_number: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _now()
+
+
+QUEUE_STATUSES = ("pending", "done", "failed")
+
+
+class AsanaInboxRow(Base):
+    """An Asana event waiting to be processed (or processed: ``status`` done/failed, with ``outcome``)."""
+
+    __tablename__ = "asana_inbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in QUEUE_STATUSES) + ")", name="asana_inbox_status_valid"
+        ),
+        Index("asana_inbox_queue", "status", "run_after", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    dedupe_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)  # webhook | poll
+    event: Mapped[dict[str, Any]] = mapped_column(nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    outcome: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    run_after: Mapped[datetime] = _now()
+    received_at: Mapped[datetime] = _now()
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AsanaOutboxRow(Base):
+    """A run state change to show on its Asana task. Sent in ``id`` order per run."""
+
+    __tablename__ = "asana_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in QUEUE_STATUSES) + ")",
+            name="asana_outbox_status_valid",
+        ),
+        Index("asana_outbox_queue", "status", "run_after", "id"),
+        Index("asana_outbox_run", "run_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False)
+    task_gid: Mapped[str] = mapped_column(String(64), nullable=False)
+    to_state: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    actor: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    run_after: Mapped[datetime] = _now()
+    created_at: Mapped[datetime] = _now()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

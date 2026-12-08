@@ -1,0 +1,18 @@
+{
+  "gid": "5001",
+  "resource_type": "task",
+  "name": "Bookings crossing midnight fail",
+  "notes": "Booking a slot from 23:00 to 01:00 returns 400.\n\nSteps: open the booking page, pick 23:00-01:00, save.\nExpected: booking saved. Actual: 'end must be after start'.\n\nMonitoring: https://monitoring.example/issues/123",
+  "permalink_url": "https://app.asana.com/0/7001/5001",
+  "completed": false,
+  "memberships": [{"project": {"gid": "7001", "resource_type": "project"}, "section": {"gid": "7101"}}],
+  "tags": [{"gid": "8001", "name": "Bug"}],
+  "custom_fields": [
+    {"gid": "3001", "name": "Agent status", "resource_subtype": "enum", "display_value": "Ready for agent",
+     "enum_value": {"gid": "4101", "name": "Ready for agent"}},
+    {"gid": "3002", "name": "Repo", "resource_subtype": "enum", "display_value": "Sandbox",
+     "enum_value": {"gid": "4201", "name": "Sandbox"}},
+    {"gid": "3003", "name": "Risk", "resource_subtype": "enum", "display_value": null, "enum_value": null},
+    {"gid": "3004", "name": "Run ID", "resource_subtype": "text", "display_value": null, "text_value": null}
+  ]
+}

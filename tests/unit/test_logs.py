@@ -47,3 +47,16 @@ def test_redact_private_key_block() -> None:
 
 def test_plain_text_is_untouched() -> None:
     assert redact("dotnet test passed: 4 tests") == "dotnet test passed: 4 tests"
+
+
+def test_asana_personal_access_tokens_are_redacted() -> None:
+    from rezerv_agents.logs import redact
+
+    # Fake tokens, assembled at run time so no token-shaped literal sits in the source (secret scanners).
+    user, app, key = "1203456789012345", "1206789012345678", "0123456789abcdef" * 2
+    for token in (
+        "/".join(("2", user, app)) + ":" + key,  # current format
+        "/".join(("1", user)) + ":" + key,  # older format
+    ):
+        assert token not in redact(f"Authorization: Bearer {token}")
+        assert token not in redact(f"token={token} failed")

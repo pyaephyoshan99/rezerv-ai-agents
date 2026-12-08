@@ -17,6 +17,7 @@ import typer
 
 from rezerv_agents import __version__
 from rezerv_agents.agents.planner import render_plan_markdown
+from rezerv_agents.api.asana_webhooks import AsanaWebhooks
 from rezerv_agents.checks import CheckRunner, RepoCheckRunner
 from rezerv_agents.config import ConfigFileError, Settings, load_settings
 from rezerv_agents.db.engine import make_engine
@@ -25,6 +26,7 @@ from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, config_path, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.domain.task import Task, TaskType, task_from_markdown
+from rezerv_agents.integrations.asana import AsanaClient, AsanaError, AsanaNotConfiguredError
 from rezerv_agents.integrations.github import GitHubCredentials, GitHubNotConfiguredError, load_credentials
 from rezerv_agents.jobs import Approval, JobRunner
 from rezerv_agents.logs import configure_logging
@@ -74,6 +76,13 @@ def default_github_credentials(settings: Settings) -> GitHubCredentials:
     return load_credentials(settings.github, os.environ)
 
 
+def default_asana_token(settings: Settings) -> str:
+    """The Asana bot user's personal access token, from this process's environment (section 8.1)."""
+    from rezerv_agents.integrations.asana import load_token
+
+    return load_token(settings.asana, os.environ)
+
+
 def default_checks_factory(workspace: Path, repo_config: RepoConfig, settings: Settings) -> CheckRunner:
     return RepoCheckRunner(workspace=workspace, repo_config=repo_config, command_settings=settings.commands)
 
@@ -85,6 +94,8 @@ class AppContext:
     checks_factory: Callable[[Path, RepoConfig, Settings], CheckRunner] = default_checks_factory
     github_credentials: Callable[[Settings], GitHubCredentials] = default_github_credentials
     github_transport: Any = None  # an httpx transport for GitHub API calls (tests); None = the network
+    asana_token: Callable[[Settings], str] = default_asana_token
+    asana_transport: Any = None  # an httpx transport for Asana API calls and downloads (tests)
 
 
 @app.callback()
@@ -366,18 +377,28 @@ def _require_github(settings: Settings, agents: Agents, run: Run) -> None:
 
 @asynccontextmanager
 async def _agent_services(
-    app_ctx: AppContext, agents: Agents, store: RunStore, *, port: int, webhook_port: int | None = None
+    app_ctx: AppContext,
+    agents: Agents,
+    store: RunStore,
+    *,
+    port: int,
+    webhook_port: int | None = None,
+    asana: AsanaWebhooks | None = None,
 ) -> AsyncIterator[Services]:
     """Services for stage jobs, open for the duration.
 
-    Real agents get the LLM gateway on localhost. With GitHub credentials, jobs get a GitHub client; with
-    ``webhook_port`` (``serve``) the webhook endpoint is served too.
+    Real agents get the LLM gateway on localhost. With GitHub credentials, jobs get a GitHub client. With
+    ``webhook_port`` (``serve``) the webhook endpoints are served too: GitHub's when its credentials are set,
+    Asana's when ``asana`` is given.
     """
     import httpx
+
+    from rezerv_agents.api.github_webhooks import GitHubWebhooks
 
     settings = app_ctx.settings
     async with contextlib.AsyncExitStack() as stack:
         github = None
+        github_hooks: GitHubWebhooks | None = None
         if agents.github is not None:
             from rezerv_agents.integrations.github import GitHubClient
 
@@ -386,19 +407,24 @@ async def _agent_services(
             )
             github = GitHubClient(settings=settings.github, credentials=agents.github, client=http)
             if webhook_port is not None:
-                from rezerv_agents.api.app import GITHUB_WEBHOOK_PATH, create_api_app
-                from rezerv_agents.api.github_webhooks import GitHubWebhooks
-                from rezerv_agents.gateway.server import LocalServer
-
-                webhooks = GitHubWebhooks(
+                github_hooks = GitHubWebhooks(
                     store=store, settings=settings, github=github, secret=agents.github.webhook_secret
                 )
-                api_url = await stack.enter_async_context(
-                    LocalServer(
-                        create_api_app(github=webhooks), host=settings.github.webhook_host, port=webhook_port
-                    )
+        if webhook_port is not None and (github_hooks is not None or asana is not None):
+            from rezerv_agents.api.app import ASANA_WEBHOOK_PATH, GITHUB_WEBHOOK_PATH, create_api_app
+            from rezerv_agents.gateway.server import LocalServer
+
+            api_url = await stack.enter_async_context(
+                LocalServer(
+                    create_api_app(github=github_hooks, asana=asana),
+                    host=settings.github.webhook_host,
+                    port=webhook_port,
                 )
+            )
+            if github_hooks is not None:
                 _notify(f"GitHub webhooks at {api_url}{GITHUB_WEBHOOK_PATH}")
+            if asana is not None:
+                _notify(f"Asana webhooks at {api_url}{ASANA_WEBHOOK_PATH}")
         gateway = None
         if agents.api_key is not None:
             from rezerv_agents.gateway.app import create_gateway_app
@@ -488,19 +514,60 @@ def submit(
     typer.echo(f"{run.id} queued: {task.title}")
 
 
+@asynccontextmanager
+async def _asana_client(app_ctx: AppContext, token: str) -> AsyncIterator[AsanaClient]:
+    """An Asana API client. Attachment downloads use a second HTTP client that never carries the token."""
+    import httpx
+
+    from rezerv_agents.integrations.asana import AsanaClient
+
+    settings = app_ctx.settings.asana
+    transport = app_ctx.asana_transport
+    async with (
+        httpx.AsyncClient(timeout=settings.timeout_seconds, transport=transport) as api,
+        httpx.AsyncClient(timeout=settings.timeout_seconds, transport=transport) as downloads,
+    ):
+        yield AsanaClient(settings=settings, token=token, client=api, downloads=downloads)
+
+
+def _asana_token(app_ctx: AppContext) -> str:
+    try:
+        return app_ctx.asana_token(app_ctx.settings)
+    except AsanaNotConfiguredError as exc:
+        raise MissingCredentialsError(str(exc)) from exc
+
+
+AsanaPollOption = Annotated[
+    bool,
+    typer.Option(
+        "--asana-poll",
+        help="Read Asana events by polling the Events API instead of receiving webhooks "
+        "(for when Asana cannot reach this service).",
+    ),
+]
+
+
 @app.command()
-def serve(ctx: typer.Context) -> None:
+def serve(ctx: typer.Context, asana_poll: AsanaPollOption = False) -> None:
     """Run queued jobs until stopped. Ctrl-C once: finish the current stage. Twice: interrupt it.
 
-    With GitHub configured, also serves the webhook endpoint (`/agent fix`, `/remember`, merged/closed PRs).
+    With GitHub configured, also serves its webhook endpoint (`/agent fix`, `/remember`, merged/closed PRs).
+    With Asana configured, also serves the Asana webhook endpoint (or polls, with --asana-poll), starts runs
+    from tasks, handles comment commands, and keeps each task's status and comments up to date.
     """
     import signal
 
     app_ctx: AppContext = ctx.obj
+    settings = app_ctx.settings
     try:
-        agents = _agents(app_ctx, github_needed=app_ctx.settings.github.enabled)
+        agents = _agents(app_ctx, github_needed=settings.github.enabled)
+        asana_token = _asana_token(app_ctx) if settings.asana.enabled else None
     except MissingCredentialsError as exc:
         raise _fail(exc) from exc
+    if asana_poll and asana_token is None:
+        raise _fail(
+            MissingCredentialsError("--asana-poll needs Asana configured (asana.project_gid, fields)")
+        )
 
     async def main(store: RunStore) -> None:
         stop = asyncio.Event()
@@ -516,18 +583,39 @@ def serve(ctx: typer.Context) -> None:
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, on_signal)
-        webhook_port = app_ctx.settings.github.webhook_port if agents.github else None
-        async with _agent_services(
-            app_ctx, agents, store, port=app_ctx.settings.gateway.port, webhook_port=webhook_port
-        ) as services:
+        async with contextlib.AsyncExitStack() as stack:
+            sync = None
+            hooks = None
+            if asana_token is not None:
+                from rezerv_agents.db.asana_store import AsanaStore
+                from rezerv_agents.integrations.asana_sync import AsanaSync
+
+                client = await stack.enter_async_context(_asana_client(app_ctx, asana_token))
+                asana_store = AsanaStore(store.engine)
+                sync = AsanaSync(
+                    runs=store,
+                    store=asana_store,
+                    client=client,
+                    settings=settings,
+                    min_number=_min_number(settings),
+                    poll=asana_poll,
+                )
+                hooks = None if asana_poll else AsanaWebhooks(store=asana_store)
+            webhook_port = settings.github.webhook_port if agents.github or hooks else None
+            services = await stack.enter_async_context(
+                _agent_services(
+                    app_ctx, agents, store, port=settings.gateway.port, webhook_port=webhook_port, asana=hooks
+                )
+            )
             runner = JobRunner(store, services)
             where = f", gateway at {services.gateway.base_url}" if services.gateway else ""
+            asana_mode = "" if sync is None else (", polling Asana" if asana_poll else ", Asana webhooks on")
             _notify(
-                f"serving jobs from {_db_location(app_ctx.settings.database_url)} "
-                f"as {runner.worker_id}{where}"
+                f"serving jobs from {_db_location(settings.database_url)} "
+                f"as {runner.worker_id}{where}{asana_mode}"
             )
             try:
-                await runner.serve(stop)
+                await asyncio.gather(runner.serve(stop), *([sync.serve(stop)] if sync else []))
             except asyncio.CancelledError:
                 _notify("interrupted")
 
@@ -722,6 +810,117 @@ def kill_switch(
         f" (set by {state.changed_by} at {state.changed_at:%Y-%m-%d %H:%M:%S %Z})" if state.changed_at else ""
     )
     typer.echo(f"kill switch {label}{who}")
+
+
+# ---------------------------------------------------------------------------------------------- Asana
+
+asana_app = typer.Typer(help="Asana integration: check the setup, manage the webhook.", no_args_is_help=True)
+webhook_app = typer.Typer(help="The project webhook that tells this service about task changes.")
+asana_app.add_typer(webhook_app, name="webhook")
+app.add_typer(asana_app, name="asana")
+
+
+def _asana_call[T](ctx: typer.Context, body: Callable[[AsanaClient], Awaitable[T]]) -> T:
+    app_ctx: AppContext = ctx.obj
+    try:
+        token = _asana_token(app_ctx)
+
+        async def main() -> T:
+            async with _asana_client(app_ctx, token) as client:
+                return await body(client)
+
+        return asyncio.run(main())
+    except (MissingCredentialsError, AsanaError) as exc:
+        raise _fail(exc) from exc
+
+
+@asana_app.command("check")
+def asana_check(ctx: typer.Context) -> None:
+    """Check the Asana setup: token, project, custom fields and their options, repo mapping, allowlist."""
+    from rezerv_agents.integrations.asana_setup import check_setup
+
+    settings: Settings = ctx.obj.settings
+    report = _asana_call(ctx, lambda client: check_setup(client, settings))
+    for line in report.lines:
+        typer.echo(line)
+    if report.problems:
+        typer.echo(f"\n{report.problems} problem(s) found", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("\nAsana setup looks good")
+
+
+TargetOption = Annotated[
+    str,
+    typer.Option(
+        "--target",
+        help="Public HTTPS URL that reaches this service's /webhooks/asana (`serve` must be running).",
+    ),
+]
+
+
+@webhook_app.command("create")
+def asana_webhook_create(ctx: typer.Context, target: TargetOption) -> None:
+    """Create the pilot project's webhook. `serve` must be running and reachable at --target."""
+    from rezerv_agents.integrations.asana_setup import create_webhook
+
+    settings: Settings = ctx.obj.settings
+
+    async def body(client: AsanaClient) -> str:
+        async def run(store: RunStore) -> str:
+            from rezerv_agents.db.asana_store import AsanaStore
+
+            return await create_webhook(client, AsanaStore(store.engine), settings, target)
+
+        return await _with_store(settings, run)
+
+    try:
+        gid = _asana_call(ctx, body)
+    except (ValueError, DatabaseUnavailableError) as exc:
+        raise _fail(exc) from exc
+    typer.echo(f"webhook {gid} created for project {settings.asana.project_gid} -> {target}")
+
+
+@webhook_app.command("list")
+def asana_webhook_list(ctx: typer.Context) -> None:
+    """List the bot's webhooks in the workspace (asana.workspace_gid)."""
+    settings: Settings = ctx.obj.settings
+    workspace = settings.asana.workspace_gid
+    if not workspace:
+        raise _fail(ValueError("set asana.workspace_gid to list webhooks"))
+    hooks = _asana_call(ctx, lambda client: client.list_webhooks(workspace=workspace))
+    if not hooks:
+        typer.echo("no webhooks")
+    for hook in hooks:
+        resource = (hook.get("resource") or {}).get("gid", "?")
+        state = "active" if hook.get("active") else "inactive"
+        failure = (
+            f" (last failure: {hook['last_failure_content']})" if hook.get("last_failure_content") else ""
+        )
+        typer.echo(f"{hook.get('gid')}  {state}  resource {resource} -> {hook.get('target')}{failure}")
+
+
+@webhook_app.command("delete")
+def asana_webhook_delete(
+    ctx: typer.Context, webhook_gid: Annotated[str, typer.Argument(help="The webhook's GID.")]
+) -> None:
+    """Delete a webhook and forget its secret."""
+    settings: Settings = ctx.obj.settings
+
+    async def body(client: AsanaClient) -> None:
+        await client.delete_webhook(webhook_gid)
+
+        async def forget(store: RunStore) -> None:
+            from rezerv_agents.db.asana_store import AsanaStore
+
+            await AsanaStore(store.engine).forget_webhook_secret()
+
+        await _with_store(settings, forget)
+
+    try:
+        _asana_call(ctx, body)
+    except DatabaseUnavailableError as exc:
+        raise _fail(exc) from exc
+    typer.echo(f"webhook {webhook_gid} deleted")
 
 
 def main() -> None:

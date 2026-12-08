@@ -7,6 +7,9 @@ leaves a run half-updated.
 
 Jobs: ``claim_job`` uses ``FOR UPDATE SKIP LOCKED``, so several workers can share the queue. A partial unique
 index allows at most one queued/running job per run.
+
+Asana (M6): a run with an ``asana_task_gid`` gets an ``asana_outbox`` row for its creation and every
+transition, in the same transaction, so the task's status and comments can never miss a change.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from rezerv_agents.db.engine import make_sessionmaker
 from rezerv_agents.db.models import (
+    AsanaOutboxRow,
     JobRow,
     PlanRow,
     RuleProposalRow,
@@ -161,6 +165,22 @@ def _stage_result(row: StageResultRow) -> StageResult:
     )
 
 
+def _outbox(session: AsyncSession, row: RunRow, actor: str) -> None:
+    """Queue the run's new state for its Asana task (if it has one)."""
+    if row.asana_task_gid:
+        session.add(
+            AsanaOutboxRow(
+                run_id=row.id,
+                task_gid=row.asana_task_gid,
+                to_state=row.state,
+                reason=row.reason,
+                actor=actor,
+                status="pending",
+                attempts=0,
+            )
+        )
+
+
 def _job(row: JobRow) -> Job:
     return Job(id=row.id, run_id=row.run_id, kind=row.kind, payload=row.payload, attempts=row.attempts)  # type: ignore[arg-type]
 
@@ -208,6 +228,7 @@ class RunStore:
                     run_id=row.id, from_state=None, to_state=row.state, actor=created_by, reason="submitted"
                 )
             )
+            _outbox(session, row, created_by)
             session.add(JobRow(run_id=row.id, kind="intake", payload={}, status="queued", attempts=0))
             await session.flush()
             await session.refresh(row)
@@ -334,6 +355,7 @@ class RunStore:
         row.state = to.value
         row.reason = reason
         row.updated_at = datetime.now(UTC)
+        _outbox(session, row, actor)
 
     async def apply(self, run_id: str, change: Change, *, actor: str = SYSTEM) -> Run:
         unknown = set(change.run_fields) - _RUN_FIELDS
@@ -568,6 +590,18 @@ class RunStore:
             await session.flush()
             await session.refresh(row)
             return _run(row)
+
+    # ------------------------------------------------------------------ Asana (M6)
+
+    async def runs_for_task(self, task_gid: str) -> list[Run]:
+        """Runs started from an Asana task, newest first."""
+        async with self._sessions() as session:
+            rows = (
+                await session.execute(
+                    select(RunRow).where(RunRow.asana_task_gid == task_gid).order_by(RunRow.number.desc())
+                )
+            ).scalars()
+            return [_run(r) for r in rows]
 
     # ------------------------------------------------------------------ jobs
 

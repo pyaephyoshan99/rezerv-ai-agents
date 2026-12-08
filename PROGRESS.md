@@ -10,8 +10,250 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M3: Tester, Coder, Reviewer and the loop (CLI) | **Done, merged** (PR #5, 2026-12-07; real-model smoke test passed) |
 | M4a: Persistence, state machine, resumable jobs | **Done, merged** (PR #6, 2026-12-07; real-model smoke test passed) |
 | M4b: Gateway, budgets, kill switch, worker isolation | **Done, merged** (PR #7, 2026-12-07) |
-| M5: GitHub integration | **Built; awaiting human review** (branch `m5-github`); sandbox test needs the GitHub App (`TODO(human)`) |
-| M6–M9 | Not started |
+| M5: GitHub integration | **Done, merged** (PR #8, 2026-12-07); sandbox test needs the GitHub App (`TODO(human)`) |
+| M6: Asana integration | **Built; awaiting human review** (branch `m6-asana`); sandbox test needs the Asana setup (`TODO(human)`) |
+| M7–M9 | Not started |
+
+---
+
+## M6: Asana integration (2026-12-08)
+
+An Asana task can now start a run. When an allowed person sets **Agent status** to "Ready for agent" on a
+task in the pilot project (with **Repo** set), a run starts. The plan summary is posted on the task.
+`/approve`, `/revise <feedback>` or `/stop` in a comment answers it, and the PR link is posted back when the
+draft PR opens. The task's **Agent status**, **Run ID** and **Risk** fields follow the run (section 5
+mapping). Asana is optional: with `asana.*` unset, everything works as in M5.
+
+### What was built
+- **Settings** (`config.py`, `asana.*`):
+  - `project_gid`, `workspace_gid`;
+  - `fields`: the GIDs of Agent status, Repo, Risk and Run ID, plus an optional Task type;
+  - `allowed_users`: Asana user GIDs;
+  - `repos`: Repo option name → `owner/name` in `github.repos`, or a local path;
+  - `console_url`, plus limits and intervals.
+
+  Asana is on when `project_gid` and `fields` are set. The bot user's token comes only from
+  `ASANA_ACCESS_TOKEN` in the control service's environment.
+- **REST client** (`integrations/asana.py`, httpx, no Asana SDK):
+  - tasks, custom fields, stories (comments), attachments, webhooks and the Events API;
+  - pagination (`limit=100` + `offset`); `429` retried after `Retry-After` (capped at 60 s, 3 times);
+  - GIDs must be ASCII digits, so nothing can be injected into a path or query;
+  - errors carry Asana's message, never the token;
+  - attachment downloads use a **second HTTP client without the token**, only for Asana-hosted files over
+    HTTPS, and are size-capped while streaming.
+- **Reading a task** (`integrations/asana_task.py`): the run's `Task` gets the name and a description built
+  from:
+  - the notes (links such as monitoring links stay in);
+  - the comments, except the bot's own and command comments;
+  - attachments: `.txt`/`.md`/`.log` read (200 KB each); `.pdf` text extracted with `pypdf` (5 MB, 30 pages,
+    in a thread); images and other files listed by name only.
+
+  The whole text is capped at 60,000 characters. The task type comes from the optional Task type field;
+  otherwise a `bug`/`incident` tag makes it `bug`, and anything else is `feature`. The text reaches agents
+  only inside the existing delimited `<task>` block.
+- **Webhook endpoint** `POST /webhooks/asana` (`api/asana_webhooks.py`, served by `serve` on the same port
+  as GitHub's):
+  - **Handshake**: accepted only while `asana webhook create` holds a short window open (120 s, one handshake
+    per opening), so nobody else can register a secret. The secret is stored in the `settings` table and
+    echoed back as Asana requires.
+  - **Deliveries**: `X-Hook-Signature` must be the HMAC-SHA256 of the body (401 otherwise, also when no
+    handshake ever happened). An empty `events` list is a heartbeat.
+  - Events are stored in the new `asana_inbox` table and the endpoint answers immediately, because Asana
+    wants a fast reply. Events have no ID, so a repeated event is recognised by the SHA-256 of its JSON.
+- **Event processor** (`integrations/asana_events.py`). It re-reads the task or comment from the API and
+  never trusts the event body. Events caused by the bot itself are ignored.
+  - **Trigger** (a custom field changed). A run starts only if:
+    - the task is in the pilot project and not completed;
+    - Agent status is "Ready for agent";
+    - the task has no run in progress;
+    - the user who made the change is allowlisted;
+    - Repo is set to an option listed in `asana.repos`.
+
+    For the last two, the task gets a short reply and nothing starts. The run gets
+    `created_by=asana:<user gid>` and `asana_task_gid`.
+  - **Commands** (the first word of a comment, case-insensitive): `/approve`, `/revise <feedback>`, `/stop`
+    and `/remember <rule>` act on the task's latest run. The comment's **author** is read from the API, so
+    the event's user doesn't count. Authors who aren't allowlisted get a polite reply. A command that doesn't
+    fit the run's state gets a reply that explains why.
+  - An event that keeps failing with a server or network error is retried with backoff, 5 times. A deleted
+    or unreadable task or comment (403/404) is not retried.
+- **Outbox** (`asana_outbox` table, `integrations/asana_sync.py`):
+  - Every state change of an Asana run writes an outbox row **in the same transaction** as the change
+    (`RunStore._transition` and `create_run`), so Asana can't miss one. This covers changes from the CLI,
+    the pipeline and GitHub.
+  - A sender in `serve` sends rows **in order per run**. It sets Agent status, Run ID and Risk, then posts
+    a comment when a person should know or act:
+    - the run started;
+    - the plan is ready (a short summary of steps, acceptance criteria, files and risks, plus how to
+      `/approve`, `/revise` or `/stop`);
+    - the plan was approved or sent back for revision;
+    - the PR link;
+    - a fix was requested on the PR;
+    - the PR was merged;
+    - why the run stopped (needs human, failed, manual-only, cancelled).
+
+    Other stage changes only update the field; Asana shows every field change in the task's activity
+    anyway.
+  - Retries use backoff, up to 10 times. A missing field option fails at once, with a hint to run
+    `asana check`. One run's failures never hold up another run.
+- **Poller** (`serve --asana-poll`): reads the project's Events API into the same inbox, for when Asana
+  can't reach the service (for example during local development). The sync token is kept in `settings`; an
+  expired token is reset with a warning.
+- **CLI**:
+  - `asana check` checks the setup and exits 1 on problems: the token, the project, all fields on the
+    project, every Agent status option, the Risk options, Run ID being a text field, the repo mapping
+    (including each target), and the allowlist.
+  - `asana webhook create --target https://…/webhooks/asana`: `serve` must be running and reachable there.
+    The command refuses if the project already has a webhook, because only one secret is kept.
+  - `asana webhook list` and `asana webhook delete <gid>` (delete also forgets the secret).
+  - `serve` now runs the Asana loops next to the job runner. Missing Asana credentials stop it at start.
+- **Database**: migration `0004` adds `asana_inbox` and `asana_outbox`, and an index on
+  `runs.asana_task_gid`.
+- **Logs**: Asana personal access tokens are redacted.
+- **New dependency**: `pypdf>=5` (pure Python, for PDF attachments; approved in the M6 plan).
+
+### How to run
+Settings (environment or `--config` YAML). **No secrets in them:**
+```bash
+export REZERV_ASANA__WORKSPACE_GID=...       # TODO(human): §17 item 6
+export REZERV_ASANA__PROJECT_GID=...         # TODO(human): the sandbox project first
+export REZERV_ASANA__FIELDS='{"agent_status": "...", "repo": "...", "risk": "...", "run_id": "..."}'  # TODO(human)
+export REZERV_ASANA__ALLOWED_USERS='["<user gid>"]'                   # TODO(human)
+export REZERV_ASANA__REPOS='{"<Repo option name>": "<org>/<repo>"}'  # each repo also in github.repos
+```
+Secret, in your shell only:
+```bash
+export ASANA_ACCESS_TOKEN=...   # personal access token of a dedicated bot user (TODO(human))
+```
+Then:
+```bash
+uv run rezerv-agents db upgrade              # applies 0004
+uv run rezerv-agents asana check             # fix every PROBLEM line first
+uv run rezerv-agents serve                   # webhooks (GitHub + Asana) + jobs + Asana sync
+# Asana must reach the service over public HTTPS: put a tunnel or reverse proxy in front of
+# 127.0.0.1:8788, then (while serve is running):
+uv run rezerv-agents asana webhook create --target https://<public-host>/webhooks/asana
+# No public URL? Poll instead (no webhook needed):
+uv run rezerv-agents serve --asana-poll
+```
+
+### Asana setup (`TODO(human)`, §17 item 6)
+1. Create a bot user (for example "Rezerv Agents"), add it to the sandbox project, and create its personal
+   access token.
+2. Create the custom fields and add them to the project:
+   - **Agent status** (single-select), with exactly these options: `Ready for agent`, `Planning`,
+     `Plan ready`, `Testing & coding`, `In review`, `PR open`, `Done`, `Needs human`, `Cancelled`.
+   - **Repo** (single-select): one option per repo, for example `Backend`. Map each option in
+     `asana.repos`.
+   - **Risk** (single-select): `Low`, `Medium`, `High` (case doesn't matter).
+   - **Run ID** (text).
+   - Optional **Task type** (single-select: `Bug`, `Feature`, `Chore`), set as `fields.task_type`.
+3. Put the GIDs in the settings above. Find a field's GID in the project's "Customize" menu, or with
+   `GET /projects/<gid>?opt_fields=custom_field_settings.custom_field.name`.
+4. Collect the pilot users' GIDs for `allowed_users`.
+
+### Manual sandbox test (M6 "done when"): not run yet
+With GitHub (M5) and Asana set up on sandboxes:
+1. On a task in the sandbox project, set Repo, then set Agent status to "Ready for agent". Expect:
+   - the status moves to Planning, then Plan ready;
+   - Run ID is filled in;
+   - a comment with the plan summary appears.
+2. Comment `/approve`. Expect "Testing & coding", "In review", then "PR open" with the PR link as a
+   comment.
+3. Merge the PR. Expect "Done".
+4. From a user who isn't allowlisted, set "Ready for agent" on another task, or comment `/approve`.
+   Expect a polite refusal and nothing else.
+
+### Tests (879 total, all passing; no network)
+`FakeAsana` (`tests/unit/asana_fake.py`) is an in-memory Asana behind an httpx mock transport. The
+payloads in `tests/fixtures/asana/` are hand-built from Asana's documented shapes.
+- `test_asana_client.py` (30):
+  - token loading; signatures (good, tampered, wrong secret, prefixed, missing);
+  - the token is sent to the API, never to download hosts;
+  - GID validation, including non-ASCII digits;
+  - pagination; 429 retried with a capped wait, then given up;
+  - errors carry no token; network errors;
+  - field updates and comments; option cache;
+  - download size cap; only Asana-hosted HTTPS files are downloaded;
+  - Events API pages and the 412 reset;
+  - reading a task: comments without commands or bot text, txt/log/PDF attachments, images by name;
+  - caps; task type from the field, then tags; broken PDFs.
+- `test_asana_webhooks.py` (18):
+  - a handshake is refused with no window open, accepted once inside the window (the secret is echoed),
+    and refused when expired, closed or malformed;
+  - deliveries before any handshake → 401; bad or missing signatures;
+  - heartbeat; events stored once; bad bodies; 413; the endpoints when nothing is configured.
+- `test_asana_events.py` (26):
+  - the trigger starts a run with the task text;
+  - nothing starts when: a run is active, the user isn't allowed (reply), Repo is unset (reply), the
+    option isn't mapped (reply), the mapping is broken, the status is wrong, the task is in another
+    project, or the task is completed;
+  - a finished task can start again; a local repo mapping works;
+  - bot events and other changes are ignored;
+  - a deleted task isn't retried; a 500 is retried;
+  - `/approve`, `/revise` (feedback kept), `/stop`, and `/remember`;
+  - refusals: not allowed, a forged event user (the comment's author counts), the wrong state, too long,
+    empty; comments that do nothing.
+- `test_asana_sync.py` (22):
+  - outbox rows are written only for Asana runs, for each change;
+  - the fields and every comment; risk matched case-insensitively; the console link; long reasons are
+    clipped; the plan comment is capped;
+  - **order per run after a failure**: the newer status is never overwritten by an older one;
+  - other runs aren't blocked; giving up; a missing option fails at once; backoff;
+  - leased rows aren't sent twice;
+  - inbox: retry, then give up;
+  - the poller and its sync token;
+  - the `serve` loops run until stopped, and one failing loop doesn't stop the others.
+- `test_asana_pipeline.py` (1), the "done when" end to end:
+  - webhook handshake → "Ready for agent" → run → plan comment → `/approve` comment → tests, code and
+    review → draft PR → PR link on the task → merged → Done;
+  - the task text reaches the Planner inside `<task>`.
+- `test_cli_asana.py` (12):
+  - `asana check`: passes, reports 5 problems, missing token, bad token (not echoed);
+  - `webhook create`: target checks, a real handshake through the endpoint, a refused duplicate, no
+    handshake (fails, and the window is closed);
+  - `webhook list` and `webhook delete`;
+  - `serve` needs the token first; `--asana-poll` needs Asana;
+  - the Asana endpoint is served without GitHub.
+- Also: an Asana token redaction test (`test_logs.py`) and Asana settings from the environment
+  (`test_config.py`). The migration/model match test covers `0004`.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` (66 files) and pytest (879, none skipped) all pass, with
+  Docker present.
+- The real CLI: `asana --help`, `asana webhook --help` and `serve --help` (`--asana-poll`) work. Without
+  configuration, `asana check` explains what is missing.
+
+### Assumptions and decisions (please review)
+- **The webhook secret is stored in the database** (`settings.asana_webhook`). It is created by the
+  handshake, not chosen by us, so it can't come from the environment.
+- **One webhook (one secret) per deployment.** `webhook create` refuses while one exists (when
+  `workspace_gid` is set).
+- **`/stop` works only while the plan waits for approval** (the §5 edge). Otherwise the reply points to the
+  kill switch. Stopping a single working run is a Console feature (M7).
+- **Commands act on the task's latest run.** "Ready for agent" on a task whose run is still working is
+  ignored silently. Once the run has finished, the task can start a new one.
+- **Who triggers.** The trigger checks the user of the field change that made all the conditions true. If
+  an allowed user sets the status and someone else then sets Repo, that second person must be allowlisted.
+- **Comments are posted only when a person should know or act** (listed above). Other stage changes only
+  move the status field, which Asana already shows in the activity feed. This keeps comments short, as §8.1
+  asks.
+- **The poller is a `serve` flag** (`--asana-poll`), not a separate command, so one process does
+  everything. Events seen by both the webhook and the poller are stored once only when their JSON matches.
+  Use one or the other.
+- **The Asana endpoint shares GitHub's host and port** (`github.webhook_host`/`webhook_port`, default
+  `127.0.0.1:8788`). Asana needs public HTTPS, so production needs a reverse proxy or tunnel (§11 has no
+  public ingress yet).
+- **Two `serve` processes** could, in a rare race, both start a run for the same task. The pilot runs one.
+- The inbox and outbox tables keep processed rows, for diagnostics. Clean-up can come with M9's ops work.
+
+### Open questions
+- Asana GIDs, fields, bot user, allowlist and sandbox project (§17 item 6): needed for the sandbox test.
+- How will Asana reach `serve` in the pilot (a reverse proxy, a tunnel, or `--asana-poll`)?
+- Should starting a run also need a specific section (for example "Agent queue"), or is the status field
+  enough?
+- Still open from M5: `/agent fix` on `NEEDS_HUMAN` runs, and the Tester for fixes; from M4a: the
+  Coder-round counting question and the `dotnet format` CI flake.
 
 ---
 

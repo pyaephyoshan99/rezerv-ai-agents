@@ -182,6 +182,52 @@ class GitHubSettings(BaseModel):
         return login.lower() in {user.lower() for user in self.allowed_users}
 
 
+class AsanaFields(BaseModel):
+    """GIDs of the pilot project's custom fields (section 8.1). Option GIDs are looked up by name."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    agent_status: str  # enum: "Ready for agent" + the section 5 statuses
+    repo: str  # enum: one option per repo (see AsanaSettings.repos)
+    risk: str  # enum: low / medium / high (written by the system)
+    run_id: str  # text (written by the system)
+    task_type: str | None = None  # optional enum: bug / feature / chore
+
+
+class AsanaSettings(BaseModel):
+    """The Asana integration (BUILD_SPEC.md section 8.1). Off until ``project_gid`` and ``fields`` are set.
+
+    The access token is not here: it comes from ``ASANA_ACCESS_TOKEN`` in the control service's environment.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_gid: str | None = None  # TODO(human): section 17, item 6
+    project_gid: str | None = None  # TODO(human): the pilot (or sandbox) project
+    fields: AsanaFields | None = None  # TODO(human): the four custom fields' GIDs
+    # TODO(human): Asana user GIDs allowed to trigger runs and use /approve, /revise, /stop, /remember.
+    allowed_users: tuple[str, ...] = ()
+    # Repo field option name -> repo: "owner/name" (one of github.repos) or a local path.
+    repos: dict[str, str] = Field(default_factory=dict)
+    console_url: str | None = None  # linked from comments once the Console exists (M7)
+    api_url: str = "https://app.asana.com/api/1.0"
+    timeout_seconds: float = Field(default=30, gt=0)
+    poll_interval_seconds: float = Field(default=5, gt=0)  # `serve --asana-poll`
+    sync_interval_seconds: float = Field(default=2, gt=0)  # status/comment outbox and event inbox
+    handshake_window_seconds: int = Field(default=120, gt=0)
+    max_attachment_bytes: int = Field(default=200_000, gt=0)  # per .txt/.md/.log attachment
+    max_pdf_bytes: int = Field(default=5_000_000, gt=0)  # larger PDFs are listed by name only
+    max_pdf_pages: int = Field(default=30, gt=0)
+    max_task_chars: int = Field(default=60_000, gt=0)  # whole task text given to agents
+
+    @property
+    def enabled(self) -> bool:
+        return self.project_gid is not None and self.fields is not None
+
+    def is_allowed(self, user_gid: str | None) -> bool:
+        return bool(user_gid) and user_gid in self.allowed_users
+
+
 # Local development database from docker/compose.dev.yml: bound to 127.0.0.1, no password (trust auth).
 # Real deployments set REZERV_DATABASE_URL; credentials never live in code or config files.
 DEV_DATABASE_URL = "postgresql+asyncpg://rezerv@127.0.0.1:5433/rezerv_agents"
@@ -209,6 +255,7 @@ class Settings(BaseSettings):
     jobs: JobSettings = JobSettings()
     gateway: GatewaySettings = GatewaySettings()
     github: GitHubSettings = GitHubSettings()
+    asana: AsanaSettings = AsanaSettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod
