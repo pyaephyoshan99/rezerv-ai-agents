@@ -287,6 +287,7 @@ class Settings(BaseSettings):
     transcripts_dir: Path = Path("var/transcripts")
     workspaces_dir: Path = Path("var/workspaces")
     runs_dir: Path = Path("var/runs")
+    evals_dir: Path = Path("var/evals")  # `eval`: one folder per eval (task copies, report.json)
     database_url: str = DEV_DATABASE_URL
     jobs: JobSettings = JobSettings()
     gateway: GatewaySettings = GatewaySettings()
