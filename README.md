@@ -101,7 +101,7 @@ To try it without a real product repo, copy `tests/fixtures/sample-dotnet-repo` 
 | `rezerv-agents run` / `plan` / `submit` | Start a task (run here, stop at the plan, or queue it) |
 | `rezerv-agents serve` | Run queued jobs, the gateway, and the GitHub/Asana webhooks |
 | `rezerv-agents runs`, `show <run-id>` | List runs; show one run's history, stages, cost and tokens |
-| `rezerv-agents approve` / `revise` / `stop <run-id>` | Decide on a plan waiting for approval |
+| `rezerv-agents approve` / `revise` / `stop <run-id>` | Decide on a plan waiting for approval (`--plan-version N` names the plan you read) |
 | `rezerv-agents console` | Web Console on localhost: approvals, runs, rules, kill switch |
 | `rezerv-agents kill-switch on\|off` | Stop or allow all model calls |
 | `rezerv-agents eval --repo <path>` | Re-run past solved tasks and compare rule sets |

@@ -193,7 +193,9 @@ Plans waiting for approval are in the Approvals queue, beside the selected plan.
    - the status moves to Planning, then Plan ready;
    - **Run ID** is filled in;
    - a comment with the plan summary appears.
-2. Comment `/approve`. Expect Testing & coding, In review, then **PR open**, with the PR link as a comment.
+2. Comment `/approve v1` (the plan comment shows the version to use). Expect Testing & coding, In review, then
+   **PR open**, with the PR link as a comment. After a `/revise`, approving needs the new version
+   (`/approve v2`); an older version is refused and nothing happens.
 3. On the draft PR:
    - comment `/agent fix <instruction>`. Expect a reply, a new commit and an updated PR description;
    - comment `/remember <rule>`. Expect a rule proposal on the Console's Rules page.
