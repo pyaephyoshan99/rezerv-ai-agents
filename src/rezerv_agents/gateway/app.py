@@ -5,9 +5,12 @@ For each ``POST /v1/messages``:
 1. check the token (``x-api-key`` or ``Authorization: Bearer``): known, not revoked, run still active;
 2. check the kill switch;
 3. check the model has a price (an unpriced call could not be counted against a budget);
-4. check the run, daily and monthly budgets;
+4. reserve the call's worst-case cost (its prompt estimated from the body size, plus ``max_tokens`` of output)
+   if that fits in what is left of the run, daily and monthly budgets, counting the reservations of other
+   calls in flight; otherwise refuse it. Budgets are a hard cap, even with concurrent calls;
 5. forward the call to the Claude API with the real key (streaming is passed through unchanged);
-6. read the usage from the response and record the call with its cost in ``llm_calls``.
+6. read the usage from the response, record the call with its cost in ``llm_calls`` and release the
+   reservation (one transaction; also when the call fails or the stream breaks).
 
 Refusals use the API's own error format with status 403, which the Claude CLI does not retry (it retries a
 401 for minutes). Budget and kill-switch refusals are noted on the token, so the stage that made the call can
@@ -31,9 +34,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from rezerv_agents.api.limits import BadContentLengthError, BodyTooLargeError, read_body_limited
 from rezerv_agents.config import GatewaySettings, ModelPrice
 from rezerv_agents.db.store import RunStore
-from rezerv_agents.gateway.budgets import Spending, budget_refusal
-from rezerv_agents.gateway.pricing import CallUsage, cost_usd, price_for, usage_from_api
-from rezerv_agents.gateway.store import GatewayStore, Grant, day_start, month_start
+from rezerv_agents.gateway.pricing import CallUsage, cost_usd, price_for, usage_from_api, worst_case_cost_usd
+from rezerv_agents.gateway.store import GatewayStore, Grant, Refused, Reservation
 from rezerv_agents.logs import get_logger
 
 _log = get_logger(__name__)
@@ -128,9 +130,7 @@ def create_gateway_app(
         _log.warning("gateway refused a call", extra={"run_id": grant.run_id, "reason": reason})
         return api_error(403, "permission_error", reason)
 
-    async def check(
-        request: Request, *, budgets: bool
-    ) -> tuple[Grant, bytes, str, ModelPrice] | JSONResponse:
+    async def check(request: Request) -> tuple[Grant, bytes, dict[str, Any], str, ModelPrice] | JSONResponse:
         token = _token(request)
         grant = await store.grant(token) if token else None
         if grant is None:
@@ -148,6 +148,8 @@ def create_gateway_app(
             return api_error(400, "invalid_request_error", "malformed Content-Length")
         try:
             payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise TypeError("body must be a JSON object")
             model = payload["model"]
             if not isinstance(model, str):
                 raise TypeError("model must be a string")
@@ -158,19 +160,24 @@ def create_gateway_app(
             return api_error(
                 400, "invalid_request_error", f"model {model!r} has no price in the gateway's price table"
             )
-        if budgets:
-            now = clock()
-            spending = Spending(
-                run_id=grant.run_id,
-                run_usd=await store.spent_by_run(grant.run_id),
-                run_limit_usd=grant.run_limit_usd,
-                day_usd=await store.spent_since(day_start(now)),
-                month_usd=await store.spent_since(month_start(now)),
-            )
-            reason = budget_refusal(spending, settings)
-            if reason is not None:
-                return await refuse(grant, reason)
-        return grant, body, model, price
+        return grant, body, payload, model, price
+
+    async def reserve(
+        grant: Grant, body: bytes, payload: dict[str, Any], price: ModelPrice
+    ) -> Reservation | JSONResponse:
+        max_tokens = payload.get("max_tokens")
+        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens <= 0:
+            return api_error(400, "invalid_request_error", "max_tokens must be a positive integer")
+        worst_case = worst_case_cost_usd(
+            body_bytes=len(body),
+            max_tokens=max_tokens,
+            price=price,
+            bytes_per_token=settings.reserve_bytes_per_token,
+        )
+        reserved = await store.reserve(grant, amount_usd=worst_case, now=clock(), settings=settings)
+        if isinstance(reserved, Refused):
+            return await refuse(grant, reserved.reason)
+        return reserved
 
     async def send(request: Request, body: bytes) -> httpx.Response | JSONResponse:
         headers = {k: v for k, v in request.headers.items() if k.lower() in FORWARD_REQUEST_HEADERS}
@@ -189,73 +196,90 @@ def create_gateway_app(
 
     @app.post("/v1/messages")
     async def messages(request: Request) -> Response:
-        checked = await check(request, budgets=True)
+        checked = await check(request)
         if isinstance(checked, JSONResponse):
             return checked
-        grant, body, model, price = checked
-        started = time.monotonic()
-        response = await send(request, body)
-        if isinstance(response, JSONResponse):
-            return response
+        grant, body, payload, model, price = checked
+        reservation = await reserve(grant, body, payload, price)
+        if isinstance(reservation, JSONResponse):
+            return reservation
+        handed_over = False  # once the call is recorded (or a stream takes over), the reservation is settled
+        try:
+            started = time.monotonic()
+            response = await send(request, body)
+            if isinstance(response, JSONResponse):
+                return response
 
-        async def record(usage: CallUsage) -> None:
-            cost = cost_usd(usage, price)
-            await store.record_call(
-                grant,
-                model=model,
-                status_code=response.status_code,
-                usage=usage,
-                cost_usd=cost,
-                duration_ms=int((time.monotonic() - started) * 1000),
-            )
-            _log.info(
-                "llm call",
-                extra={
-                    "run_id": grant.run_id,
-                    "stage": grant.stage,
-                    "model": model,
-                    "status": response.status_code,
-                    "cost_usd": cost,
-                },
-            )
+            async def record(usage: CallUsage) -> None:
+                cost = cost_usd(usage, price)
+                await store.record_call(
+                    grant,
+                    model=model,
+                    status_code=response.status_code,
+                    usage=usage,
+                    cost_usd=cost,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    reservation=reservation,
+                )
+                log = _log.warning if cost > reservation.amount_usd else _log.info
+                log(
+                    "llm call"
+                    if cost <= reservation.amount_usd
+                    else "llm call cost more than its reservation",
+                    extra={
+                        "run_id": grant.run_id,
+                        "stage": grant.stage,
+                        "model": model,
+                        "status": response.status_code,
+                        "cost_usd": cost,
+                        "reserved_usd": reservation.amount_usd,
+                    },
+                )
 
-        if not response.headers.get("content-type", "").startswith("text/event-stream"):
-            content = await response.aread()
-            await response.aclose()
-            usage = CallUsage()
-            if response.is_success:
+            if not response.headers.get("content-type", "").startswith("text/event-stream"):
                 try:
-                    data: Any = json.loads(content)
-                    usage = usage_from_api(data.get("usage") if isinstance(data, dict) else None)
-                except json.JSONDecodeError:
-                    pass
-            await record(usage)
-            return Response(
-                content=content, status_code=response.status_code, headers=_response_headers(response)
+                    content = await response.aread()
+                finally:
+                    await response.aclose()
+                usage = CallUsage()
+                if response.is_success:
+                    try:
+                        data: Any = json.loads(content)
+                        usage = usage_from_api(data.get("usage") if isinstance(data, dict) else None)
+                    except json.JSONDecodeError:
+                        pass
+                handed_over = True
+                await record(usage)
+                return Response(
+                    content=content, status_code=response.status_code, headers=_response_headers(response)
+                )
+
+            parser = SseUsage()
+
+            async def stream() -> AsyncIterator[bytes]:
+                try:
+                    async for chunk in response.aiter_bytes():  # identity encoding: the bytes as sent
+                        parser.feed(chunk)
+                        yield chunk
+                finally:
+                    await response.aclose()
+                    # recorded even if the worker disconnects or the stream breaks: the tokens were billed
+                    await asyncio.shield(record(parser.usage))
+
+            handed_over = True
+            return StreamingResponse(
+                stream(), status_code=response.status_code, headers=_response_headers(response)
             )
-
-        parser = SseUsage()
-
-        async def stream() -> AsyncIterator[bytes]:
-            try:
-                async for chunk in response.aiter_bytes():  # identity encoding: the bytes as sent
-                    parser.feed(chunk)
-                    yield chunk
-            finally:
-                await response.aclose()
-                # recorded even if the worker disconnects mid-stream: the tokens were still billed
-                await asyncio.shield(record(parser.usage))
-
-        return StreamingResponse(
-            stream(), status_code=response.status_code, headers=_response_headers(response)
-        )
+        finally:
+            if not handed_over:
+                await asyncio.shield(store.release(reservation))
 
     @app.post("/v1/messages/count_tokens")
     async def count_tokens(request: Request) -> Response:
-        checked = await check(request, budgets=False)
+        checked = await check(request)  # free: no budget check, no reservation
         if isinstance(checked, JSONResponse):
             return checked
-        _, body, _, _ = checked
+        body = checked[1]
         response = await send(request, body)
         if isinstance(response, JSONResponse):
             return response

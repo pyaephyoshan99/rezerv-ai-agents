@@ -173,6 +173,11 @@ uv run rezerv-agents console     # http://127.0.0.1:8790/
 - **Per run:** `budget.max_cost_usd_per_run` in the repo's `.agents/config.yaml`.
 - **Daily and monthly limits** for all runs together: `REZERV_GATEWAY__DAILY_USD` (default 50) and
   `REZERV_GATEWAY__MONTHLY_USD` (default 500).
+- **How the cap works:** before each model call, the gateway reserves the most the call could cost (its prompt
+  estimated from the request size, plus `max_tokens` of output). If that doesn't fit in what is left of the run,
+  daily or monthly budget, the call is refused. Calls in flight count until they finish, so parallel calls
+  can't overspend together. Near the end of a budget, a call with a large `max_tokens` can be refused even
+  though a smaller one would still fit.
 - **Stop every model call immediately:** `uv run rezerv-agents kill-switch on`, or the button in the Console.
   Turn it off with `kill-switch off`.
 

@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from rezerv_agents.config import DEFAULT_PRICES, GatewaySettings
+from rezerv_agents.config import DEFAULT_PRICES, GatewaySettings, ModelPrice, TokenPrices
 from rezerv_agents.gateway.budgets import Spending, budget_refusal
-from rezerv_agents.gateway.pricing import CallUsage, cost_usd, price_for, usage_from_api
+from rezerv_agents.gateway.pricing import (
+    CallUsage,
+    cost_usd,
+    price_for,
+    usage_from_api,
+    worst_case_cost_usd,
+)
 
 HAIKU = DEFAULT_PRICES["claude-haiku-5-5"]
 SONNET = DEFAULT_PRICES["claude-sonnet-5-5"]
@@ -158,3 +164,70 @@ def test_the_run_limit_is_reported_first() -> None:
 
 def test_a_zero_run_limit_refuses_everything() -> None:
     assert budget_refusal(_spending(run=0, limit=0), SETTINGS) is not None
+
+
+# a call must fit in what is left, counting its worst case (H1: budgets are a hard cap) ----------------------
+
+
+def test_a_call_that_fits_in_what_is_left_is_allowed() -> None:
+    assert budget_refusal(_spending(run=7.0), SETTINGS, call_usd=1.0) is None
+
+
+def test_a_call_larger_than_what_is_left_of_the_run_is_refused() -> None:
+    assert budget_refusal(_spending(run=7.5), SETTINGS, call_usd=0.64) == (
+        "budget exceeded: run R-0001 has $0.50 of its $8.00 limit left and this call could cost up to $0.64"
+    )
+
+
+def test_a_call_larger_than_what_is_left_today_is_refused() -> None:
+    assert budget_refusal(_spending(day=49.9), SETTINGS, call_usd=0.2) == (
+        "budget exceeded: $0.10 of the $50.00 daily limit is left today (UTC) "
+        "and this call could cost up to $0.20"
+    )
+
+
+def test_a_call_larger_than_what_is_left_this_month_is_refused() -> None:
+    assert budget_refusal(_spending(month=499.9), SETTINGS, call_usd=0.2) == (
+        "budget exceeded: $0.10 of the $500.00 monthly limit is left this month (UTC) "
+        "and this call could cost up to $0.20"
+    )
+
+
+def test_a_call_larger_than_the_whole_run_limit_is_refused() -> None:
+    assert budget_refusal(_spending(run=0, limit=0.5), SETTINGS, call_usd=0.64) is not None
+
+
+# worst_case_cost_usd ----------------------------------------------------------------------------------------
+
+
+def test_worst_case_prices_every_prompt_token_at_the_dearest_input_rate() -> None:
+    # 3,000 bytes / 3 = 1,000 prompt tokens at the 1h cache-write rate ($4/M), plus 100 output at $10/M
+    cost = worst_case_cost_usd(body_bytes=3000, max_tokens=100, price=SONNET, bytes_per_token=3)
+    assert cost == pytest.approx((1000 * 4 + 100 * 10) / 1_000_000)
+
+
+def test_worst_case_rounds_prompt_tokens_up() -> None:
+    cost = worst_case_cost_usd(body_bytes=1, max_tokens=0, price=SONNET, bytes_per_token=3)
+    assert cost == pytest.approx(4 / 1_000_000)
+
+
+def test_worst_case_is_never_below_the_real_cost_of_a_full_answer() -> None:
+    worst = worst_case_cost_usd(body_bytes=30_000, max_tokens=4000, price=OPUS, bytes_per_token=3)
+    real = cost_usd(CallUsage(input_tokens=10_000, output_tokens=4000), OPUS)
+    assert worst >= real
+
+
+def test_worst_case_uses_the_long_prompt_tier_for_long_prompts() -> None:
+    tiered = ModelPrice(
+        input=1,
+        output=1,
+        cache_write_5m=1,
+        cache_write_1h=1,
+        cache_read=1,
+        long_prompt_over=1000,
+        long_prompt=TokenPrices(input=2, output=3, cache_write_5m=2, cache_write_1h=2, cache_read=2),
+    )
+    short = worst_case_cost_usd(body_bytes=3000, max_tokens=10, price=tiered, bytes_per_token=3)
+    long = worst_case_cost_usd(body_bytes=3003, max_tokens=10, price=tiered, bytes_per_token=3)
+    assert short == pytest.approx((1000 * 1 + 10 * 1) / 1_000_000)
+    assert long == pytest.approx((1001 * 2 + 10 * 3) / 1_000_000)

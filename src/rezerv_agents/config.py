@@ -145,6 +145,12 @@ class GatewaySettings(BaseModel):
     daily_usd: float = Field(default=50, gt=0)  # UTC calendar day, all runs
     monthly_usd: float = Field(default=500, gt=0)  # UTC calendar month, all runs ("global" in section 10)
     max_request_bytes: int = Field(default=32 * 1024 * 1024, gt=0)  # the Messages API's own request limit
+    # Each call reserves its worst-case cost before it is sent (budgets are a hard cap). The prompt is
+    # estimated at one token per this many request bytes; real prompts average well over 3 bytes per token.
+    reserve_bytes_per_token: float = Field(default=3, gt=0)
+    # A reservation stops counting after this long; normally the call is recorded and it is released much
+    # sooner. It only matters if the gateway dies mid-call.
+    reservation_ttl_seconds: float = Field(default=3600, gt=0)
     prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_PRICES))
 
 

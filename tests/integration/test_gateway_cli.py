@@ -174,7 +174,8 @@ async def rig(db: AsyncEngine, tmp_path: Path) -> Any:
     runs = RunStore(db)
     store = GatewayStore(db)
     run = await runs.create_run(task=TASK, repo="/r", created_by="t")
-    token = await store.issue(run_id=run.id, job_id=None, stage="planning", run_limit_usd=1.0)
+    # the CLI asks for a large max_tokens, so one call reserves over $1 of worst case before it is sent
+    token = await store.issue(run_id=run.id, job_id=None, stage="planning", run_limit_usd=5.0)
     fake = FakeClaude()
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
     app = create_gateway_app(
