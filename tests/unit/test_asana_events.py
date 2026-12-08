@@ -3,6 +3,7 @@ not fire, and the comment commands /approve, /revise, /stop, /remember with thei
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from rezerv_agents.config import GitHubSettings, Settings
 from rezerv_agents.db.asana_store import AsanaStore
-from rezerv_agents.db.store import Change, RunStore
+from rezerv_agents.db.store import Change, RunStore, TaskBusyError
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.run import Run
 from rezerv_agents.integrations.asana_events import AsanaEvents, parse_command
@@ -108,6 +109,27 @@ async def test_trigger_is_ignored_while_a_run_is_active(rig: Rig) -> None:
     )
     assert len(await rig.runs.runs_for_task(TASK_GID)) == 1
     assert rig.fake.comment_texts() == []
+
+
+async def test_two_triggers_at_once_start_one_run(rig: Rig) -> None:
+    # the webhook and the poller (or two workers) can see the trigger at the same moment (review P2)
+    outcomes = await asyncio.gather(rig.process(task_event()), rig.process(task_event(field_gid=REPO_FIELD)))
+    assert sorted(outcomes) == ["R-0001 started", "ignored: R-0001 is already working on this task"]
+    assert len(await rig.runs.runs_for_task(TASK_GID)) == 1
+
+
+async def test_the_store_refuses_a_second_active_run_for_a_task(rig: Rig) -> None:
+    async def start() -> Run:
+        return await rig.runs.create_run(task=TASK, repo="/r", created_by="t", asana_task_gid=TASK_GID)
+
+    results = await asyncio.gather(start(), start(), start(), return_exceptions=True)
+    started = [r for r in results if isinstance(r, Run)]
+    busy = [r for r in results if isinstance(r, TaskBusyError)]
+    assert (len(started), len(busy)) == (1, 2)
+    assert busy[0].run_id == started[0].id
+    # runs without a task, and runs for other tasks, are not affected
+    await rig.runs.create_run(task=TASK, repo="/r", created_by="t")
+    await rig.runs.create_run(task=TASK, repo="/r", created_by="t", asana_task_gid="5002")
 
 
 async def test_a_finished_task_can_start_again(rig: Rig) -> None:

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from rezerv_agents.config import Settings
-from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunStore
+from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunStore, TaskBusyError
 from rezerv_agents.domain.repo_config import RepoConfigError, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.integrations.asana import AsanaClient, AsanaError
@@ -150,13 +150,16 @@ class AsanaEvents:
             return f"refused: {exc}"
         bot = (await self._client.me())["gid"]
         agent_task = await read_task(self._client, task, self._asana, bot_gid=bot)
-        run = await self._runs.create_run(
-            task=agent_task,
-            repo=repo,
-            created_by=f"asana:{user}",
-            min_number=self._min_number,
-            asana_task_gid=task_gid,
-        )
+        try:
+            run = await self._runs.create_run(
+                task=agent_task,
+                repo=repo,
+                created_by=f"asana:{user}",
+                min_number=self._min_number,
+                asana_task_gid=task_gid,
+            )
+        except TaskBusyError as exc:  # another trigger for this task won the race since the check above
+            return f"ignored: {exc.run_id} is already working on this task"
         _log.info("run started from asana", extra={"run_id": run.id, "task": task_gid})
         return f"{run.id} started"
 

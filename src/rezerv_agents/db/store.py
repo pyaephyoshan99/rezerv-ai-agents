@@ -90,6 +90,15 @@ class NotPrOpenError(StoreError):
     """An `/agent fix` arrived while the run is not waiting on its open PR."""
 
 
+class TaskBusyError(StoreError):
+    """A run for this Asana task is still active, so another one must not start."""
+
+    def __init__(self, task_gid: str, run_id: str) -> None:
+        super().__init__(f"{run_id} is already working on Asana task {task_gid}")
+        self.task_gid = task_gid
+        self.run_id = run_id
+
+
 @dataclass(frozen=True)
 class FixRequest:
     number: int  # 1 for the first `/agent fix` of a run
@@ -205,9 +214,25 @@ class RunStore:
         """Create a run in ``RECEIVED`` and queue its intake job.
 
         ``min_number`` keeps new IDs above runs that already exist on disk (CLI runs from M2/M3).
+        An Asana task has at most one active run: if one is still active, raises ``TaskBusyError``. The check
+        runs under the same lock that allocates run numbers, so two triggers at once cannot both start one.
         """
         async with self._sessions() as session, session.begin():
             await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _RUN_ID_LOCK})
+            if asana_task_gid is not None:
+                active = (
+                    await session.execute(
+                        select(RunRow.id)
+                        .where(
+                            RunRow.asana_task_gid == asana_task_gid,
+                            RunRow.state.not_in([s.value for s in TERMINAL]),
+                        )
+                        .order_by(RunRow.number.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if active is not None:
+                    raise TaskBusyError(asana_task_gid, active)
             highest = (await session.execute(select(func.max(RunRow.number)))).scalar_one_or_none() or 0
             number = max(highest, min_number) + 1
             row = RunRow(
