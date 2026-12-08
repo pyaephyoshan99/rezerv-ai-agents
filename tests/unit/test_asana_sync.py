@@ -237,7 +237,8 @@ async def test_console_link(db: AsyncEngine, tmp_path: Path) -> None:
     rig = Rig(db, tmp_path, console_url="https://agents.example.test/")
     run = await rig.asana_run()
     await rig.send_all()
-    assert rig.fake.comment_texts()[0].endswith(f"\n\nDetails: https://agents.example.test/runs/{run.id}")
+    # the Console routes with the URL fragment: a path like /runs/R-0001 is not a page it serves (review P2)
+    assert rig.fake.comment_texts()[0].endswith(f"\n\nDetails: https://agents.example.test/#/runs/{run.id}")
 
 
 async def test_long_reasons_are_clipped(rig: Rig) -> None:

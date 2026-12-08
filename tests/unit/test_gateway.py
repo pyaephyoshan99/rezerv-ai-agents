@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,11 +38,17 @@ class Upstream:
     requests: list[httpx.Request] = field(default_factory=list)
     status: int = 200
     unreachable: bool = False
+    break_stream: bool = False  # send part of the stream, then fail
+    gate: asyncio.Event | None = None  # if set, hold each call until the gate opens
+    arrived: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
+    async def handler(self, request: httpx.Request) -> httpx.Response:
         if self.unreachable:
             raise httpx.ConnectError("no route to host")
         self.requests.append(request)
+        self.arrived.set()
+        if self.gate is not None:
+            await self.gate.wait()
         if self.status != 200:
             return httpx.Response(
                 self.status,
@@ -51,10 +58,20 @@ class Upstream:
         if request.url.path.endswith("/count_tokens"):
             return httpx.Response(200, json={"input_tokens": 42})
         if json.loads(request.content).get("stream"):
+            if self.break_stream:
+                return httpx.Response(
+                    200, stream=_broken_stream(), headers={"content-type": "text/event-stream"}
+                )
             return httpx.Response(
                 200, content=STREAM, headers={"content-type": "text/event-stream", "request-id": "req_s"}
             )
         return httpx.Response(200, content=MESSAGE, headers={"content-type": "application/json"})
+
+
+class _broken_stream(httpx.AsyncByteStream):  # noqa: N801 - reads like the function it stands in for
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield STREAM[: STREAM.index(b"\n\n") + 2]  # message_start: input usage only
+        raise httpx.ReadError("connection reset")
 
 
 @dataclass
@@ -87,10 +104,10 @@ class Env:
             )
 
 
-def body(*, stream: bool = False, model: str = "claude-sonnet-5-5") -> dict[str, Any]:
+def body(*, stream: bool = False, model: str = "claude-sonnet-5-5", max_tokens: Any = 100) -> dict[str, Any]:
     return {
         "model": model,
-        "max_tokens": 100,
+        "max_tokens": max_tokens,
         "stream": stream,
         "messages": [{"role": "user", "content": "hi"}],
     }
@@ -285,12 +302,131 @@ async def test_body_without_a_model_is_refused(env: Env) -> None:
 
 async def test_run_budget(env: Env) -> None:
     await env.spend(7.99)
-    assert (await env.post(body())).status_code == 200  # 7.99 < 8: allowed, may go over by this call
+    assert (await env.post(body())).status_code == 200  # its worst case (~$0.001) fits in the $0.01 left
     refused = await env.post(body())
     assert refused.status_code == 403
     assert f"run {env.run_id} has spent $8.01 of its $8.00 limit" in refused.json()["error"]["message"]
     assert (await env.store.refusal(env.token) or "").startswith("budget exceeded")
     assert len(env.upstream.requests) == 1  # only the first call was forwarded
+
+
+# ---------------------------------------------------------------- reservations: budgets are a hard cap (H1)
+
+
+async def reserved(env: Env) -> float:
+    async with env.engine.connect() as conn:
+        total = await conn.execute(text("SELECT COALESCE(SUM(amount_usd), 0) FROM gateway_reservations"))
+        return float(total.scalar_one())
+
+
+async def test_a_call_whose_worst_case_does_not_fit_is_refused_before_it_is_sent(env: Env) -> None:
+    await env.spend(7.5)
+    # sonnet, 64,000 output tokens: up to $0.64, and only $0.50 is left
+    refused = await env.post(body(max_tokens=64_000))
+    assert refused.status_code == 403
+    assert (
+        "has $0.50 of its $8.00 limit left and this call could cost up to $0.64"
+        in (refused.json()["error"]["message"])
+    )
+    assert env.upstream.requests == []
+    assert await reserved(env) == 0
+    assert (await env.post(body(max_tokens=40_000))).status_code == 200  # up to $0.40: fits
+
+
+async def test_concurrent_calls_cannot_overspend_together(env: Env) -> None:
+    await env.spend(7.0)  # $1.00 left; each call below could cost up to $0.60
+    env.upstream.gate = asyncio.Event()
+    first = asyncio.create_task(env.post(body(max_tokens=60_000)))
+    await asyncio.wait_for(env.upstream.arrived.wait(), timeout=5)  # the first call is in flight
+    assert await reserved(env) == pytest.approx(0.6, abs=0.001)
+    second = await asyncio.wait_for(env.post(body(max_tokens=60_000)), timeout=5)
+    assert second.status_code == 403
+    assert "could cost up to $0.60" in second.json()["error"]["message"]
+    env.upstream.gate.set()
+    assert (await first).status_code == 200
+    assert len(env.upstream.requests) == 1
+    assert await reserved(env) == 0  # released once the first call was recorded
+
+
+async def test_concurrent_calls_cannot_overspend_the_daily_budget(env: Env) -> None:
+    other = await env.runs.create_run(task=TASK, repo="/r", created_by="t")
+    await env.spend(49.0, run_id=other.id)  # earlier runs spent $49 today
+    second = await env.runs.create_run(task=TASK, repo="/r", created_by="t")
+    second_token = await env.store.issue(run_id=second.id, job_id=None, stage="coding", run_limit_usd=8)
+    env.upstream.gate = asyncio.Event()
+    first = asyncio.create_task(env.post(body(max_tokens=60_000)))
+    await asyncio.wait_for(env.upstream.arrived.wait(), timeout=5)
+    refused = await asyncio.wait_for(env.post(body(max_tokens=60_000), token=second_token), timeout=5)
+    assert refused.status_code == 403
+    assert "of the $50.00 daily limit is left today" in refused.json()["error"]["message"]
+    env.upstream.gate.set()
+    assert (await first).status_code == 200
+
+
+async def test_reservation_is_released_after_an_upstream_error(env: Env) -> None:
+    env.upstream.status = 529
+    assert (await env.post(body(max_tokens=60_000))).status_code == 529
+    assert await reserved(env) == 0
+
+
+async def test_reservation_is_released_when_the_upstream_is_unreachable(env: Env) -> None:
+    env.upstream.unreachable = True
+    assert (await env.post(body(max_tokens=60_000))).status_code == 502
+    assert await reserved(env) == 0
+    assert await env.store.calls(env.run_id) == []
+
+
+async def test_reservation_is_released_after_a_stream(env: Env) -> None:
+    response = await env.post(body(stream=True, model="claude-opus-5-5", max_tokens=60_000))
+    assert response.status_code == 200
+    assert await reserved(env) == 0
+    (call,) = await env.store.calls(env.run_id)
+    assert call.cost_usd == pytest.approx(STREAM_COST)
+
+
+async def test_a_broken_stream_is_recorded_and_its_reservation_released(env: Env) -> None:
+    env.upstream.break_stream = True
+    with pytest.raises(httpx.ReadError):
+        await env.post(body(stream=True, model="claude-opus-5-5", max_tokens=60_000))
+    assert await reserved(env) == 0
+    (call,) = await env.store.calls(env.run_id)
+    assert call.input_tokens == 50  # what message_start reported before the stream broke
+
+
+async def _reserve_directly(env: Env, usd: float, expires_at: datetime) -> None:
+    async with env.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO gateway_reservations (run_id, token_hash, amount_usd, created_at, expires_at) "
+                "VALUES (:r, 'x', :a, :c, :e)"
+            ),
+            {"r": env.run_id, "a": usd, "c": NOW, "e": expires_at},
+        )
+
+
+async def test_live_reservations_count_against_the_budget(env: Env) -> None:
+    await _reserve_directly(env, 7.9995, NOW + timedelta(minutes=5))  # a call in flight elsewhere
+    refused = await env.post(body())
+    assert refused.status_code == 403
+    assert "budget exceeded" in refused.json()["error"]["message"]
+
+
+async def test_expired_reservations_stop_counting(env: Env) -> None:
+    await _reserve_directly(env, 7.9995, NOW - timedelta(seconds=1))  # e.g. the gateway crashed mid-call
+    assert (await env.post(body())).status_code == 200
+
+
+@pytest.mark.parametrize("max_tokens", [None, 0, -5, "100", 1.5, True])
+async def test_a_call_needs_a_positive_max_tokens(env: Env, max_tokens: Any) -> None:
+    await _refused(env, await env.post(body(max_tokens=max_tokens)), 400, "max_tokens")
+    assert env.upstream.requests == []
+
+
+async def test_count_tokens_needs_no_max_tokens_and_reserves_nothing(env: Env) -> None:
+    payload = body()
+    del payload["max_tokens"]
+    assert (await env.post(payload, path="/v1/messages/count_tokens")).status_code == 200
+    assert await reserved(env) == 0
 
 
 async def test_daily_budget_counts_every_run(env: Env) -> None:

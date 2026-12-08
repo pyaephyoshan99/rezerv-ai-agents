@@ -21,7 +21,6 @@ from rezerv_agents.integrations.asana import verify_signature
 from rezerv_agents.logs import get_logger
 
 MAX_BODY_BYTES = 5 * 1024 * 1024
-MAX_EVENTS = 1_000
 SOURCE = "webhook"
 _SECRET = re.compile(r"\A[\x21-\x7e]{8,512}\Z")  # printable ASCII, no spaces: safe to echo as a header
 
@@ -60,9 +59,12 @@ class AsanaWebhooks:
             return AsanaResponse(400, "body has no events list")
         if not events:
             return AsanaResponse(200, "heartbeat")
-        valid = [e for e in events[:MAX_EVENTS] if isinstance(e, dict)]
+        # Every event is kept (the body size is already capped); entries that are not objects are counted.
+        valid = [e for e in events if isinstance(e, dict)]
         new = await self._store.add_events(valid, source=SOURCE)
-        _log.info("asana events stored", extra={"received": len(events), "new": new})
+        invalid = len(events) - len(valid)
+        log = _log.warning if invalid else _log.info
+        log("asana events stored", extra={"received": len(events), "new": new, "invalid": invalid})
         return AsanaResponse(200, f"stored {new} new event(s)")
 
     async def _handshake(self, secret: str) -> AsanaResponse:

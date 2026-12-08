@@ -70,6 +70,8 @@ def worker_env(
             # The CLI's own small-model calls must use a model the gateway has a price for.
             "ANTHROPIC_SMALL_FAST_MODEL": settings.models.intake,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": settings.models.intake,
+            # keeps each call's worst-case cost, which the gateway reserves before sending it, small
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(settings.gateway.worker_max_output_tokens),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "DISABLE_AUTOUPDATER": "1",
             "DISABLE_TELEMETRY": "1",

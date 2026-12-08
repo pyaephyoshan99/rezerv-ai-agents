@@ -7,6 +7,7 @@ The agents never merge, never force-push, and only push to `agent/*` branches.
 - Full specification: [`BUILD_SPEC.md`](BUILD_SPEC.md)
 - What is built, how to run each part, and open questions: [`PROGRESS.md`](PROGRESS.md)
 - Rules for working in this repo (including with Claude Code): [`CLAUDE.md`](CLAUDE.md)
+- Connecting a product repo, GitHub and Asana for the pilot: [`docs/SETUP.md`](docs/SETUP.md)
 
 ## How a run works
 
@@ -40,8 +41,9 @@ each other's transcripts.
 
 - **Credentials:** only the control service holds them. Agents run in a separate worker process with no
   secrets and call Claude through an **LLM gateway** using a short-lived, per-job token.
-- **Budgets and kill switch:** the gateway enforces per-run, daily and monthly budgets. A kill switch
-  (`rezerv-agents kill-switch on`) stops every model call at once.
+- **Budgets and kill switch:** the gateway enforces per-run, daily and monthly budgets as a hard cap: before
+  each model call it reserves the call's worst-case cost and refuses the call if that doesn't fit, even when
+  several calls run at once. A kill switch (`rezerv-agents kill-switch on`) stops every model call at once.
 - **Path policy:** agents can only write the paths their role allows, and blocked paths (`.git`, `.env*`,
   keys, `.agents/`) are never readable.
 - **Command allowlist:** agents run commands only from the target repo's allowlist, never through a shell.

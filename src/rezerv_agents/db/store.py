@@ -90,10 +90,21 @@ class NotPrOpenError(StoreError):
     """An `/agent fix` arrived while the run is not waiting on its open PR."""
 
 
+class TaskBusyError(StoreError):
+    """A run for this Asana task is still active, so another one must not start."""
+
+    def __init__(self, task_gid: str, run_id: str) -> None:
+        super().__init__(f"{run_id} is already working on Asana task {task_gid}")
+        self.task_gid = task_gid
+        self.run_id = run_id
+
+
 @dataclass(frozen=True)
 class FixRequest:
     number: int  # 1 for the first `/agent fix` of a run
     first_round: int  # the Coder round this fix starts at (rounds keep counting across fixes)
+    proposal_id: int | None = None  # the rule proposal saved with it, if one was asked for
+    duplicate: bool = False  # this command was already handled (a retried delivery): nothing new was queued
 
 
 def default_worker_id() -> str:
@@ -205,9 +216,25 @@ class RunStore:
         """Create a run in ``RECEIVED`` and queue its intake job.
 
         ``min_number`` keeps new IDs above runs that already exist on disk (CLI runs from M2/M3).
+        An Asana task has at most one active run: if one is still active, raises ``TaskBusyError``. The check
+        runs under the same lock that allocates run numbers, so two triggers at once cannot both start one.
         """
         async with self._sessions() as session, session.begin():
             await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _RUN_ID_LOCK})
+            if asana_task_gid is not None:
+                active = (
+                    await session.execute(
+                        select(RunRow.id)
+                        .where(
+                            RunRow.asana_task_gid == asana_task_gid,
+                            RunRow.state.not_in([s.value for s in TERMINAL]),
+                        )
+                        .order_by(RunRow.number.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if active is not None:
+                    raise TaskBusyError(asana_task_gid, active)
             highest = (await session.execute(select(func.max(RunRow.number)))).scalar_one_or_none() or 0
             number = max(highest, min_number) + 1
             row = RunRow(
@@ -544,20 +571,22 @@ class RunStore:
         proposed_by: str,
         source_run_id: str | None,
         source: RuleSource = "remember",
+        source_key: str | None = None,
     ) -> int:
-        """A new rule proposal (section 9.4), status ``proposed``: ``serve`` drafts it, a person decides."""
+        """A new rule proposal (section 9.4), status ``proposed``: ``serve`` drafts it, a person decides.
+
+        With ``source_key`` (the command that asked for it), a retried command returns the proposal it
+        already saved instead of saving a second one."""
         async with self._sessions() as session, session.begin():
-            row = RuleProposalRow(
+            return await _add_proposal(
+                session,
                 repo=repo,
                 text=text,
                 proposed_by=proposed_by,
                 source_run_id=source_run_id,
                 source=source,
-                status="proposed",
+                source_key=source_key,
             )
-            session.add(row)
-            await session.flush()
-            return row.id
 
     async def rule_proposals(self, repo: str | None = None) -> list[dict[str, Any]]:
         async with self._sessions() as session:
@@ -577,10 +606,45 @@ class RunStore:
                 for r in (await session.execute(query)).scalars()
             ]
 
-    async def request_fix(self, run_id: str, *, actor: str, instruction: str, source: str) -> FixRequest:
-        """`/agent fix`: record the instruction, move ``PR_OPEN -> CODING``, queue the Coder. Atomic."""
+    async def request_fix(
+        self,
+        run_id: str,
+        *,
+        actor: str,
+        instruction: str,
+        source: str,
+        source_key: str | None = None,
+        rule_repo: str | None = None,
+    ) -> FixRequest:
+        """`/agent fix`: record the instruction, move ``PR_OPEN -> CODING``, queue the Coder and, with
+        ``rule_repo``, save the instruction as a rule proposal (section 9.4). All in one transaction.
+
+        ``source_key`` identifies the command: if it was already handled (a retried delivery), the earlier
+        fix is returned with ``duplicate=True`` and nothing changes."""
         async with self._sessions() as session, session.begin():
             row = await self._locked_run(session, run_id)
+            if source_key is not None:
+                earlier = (
+                    await session.execute(
+                        select(StageResultRow).where(
+                            StageResultRow.run_id == run_id,
+                            StageResultRow.stage == "fix_request",
+                            StageResultRow.output_json["source_key"].as_string() == source_key,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if earlier is not None:
+                    proposal_id = (
+                        await session.execute(
+                            select(RuleProposalRow.id).where(RuleProposalRow.source_key == source_key)
+                        )
+                    ).scalar_one_or_none()
+                    return FixRequest(
+                        number=earlier.attempt,
+                        first_round=int((earlier.output_json or {}).get("first_round") or 0),
+                        proposal_id=proposal_id,
+                        duplicate=True,
+                    )
             if row.state != RunState.PR_OPEN.value:
                 raise NotPrOpenError(f"{run_id} is {row.state}, not waiting on its open PR")
             stats = (
@@ -605,7 +669,13 @@ class RunStore:
                     attempt=fix.number,
                     status="ok",
                     summary=instruction[:500],
-                    output_json={"instruction": instruction, "requested_by": actor, "source": source},
+                    output_json={
+                        "instruction": instruction,
+                        "requested_by": actor,
+                        "source": source,
+                        "source_key": source_key,
+                        "first_round": fix.first_round,
+                    },
                     cost_usd=0,
                     turns=0,
                     usage_json=Usage().model_dump(),
@@ -622,7 +692,18 @@ class RunStore:
                     attempts=0,
                 )
             )
-            return fix
+            if rule_repo is None:
+                return fix
+            proposal_id = await _add_proposal(
+                session,
+                repo=rule_repo,
+                text=instruction,
+                proposed_by=actor,
+                source_run_id=run_id,
+                source="agent_fix",
+                source_key=source_key,
+            )
+            return FixRequest(number=fix.number, first_round=fix.first_round, proposal_id=proposal_id)
 
     async def close_pr(self, run_id: str, *, merged: bool, actor: str) -> Run | None:
         """The run's PR was merged or closed. Returns the run if its state changed.
@@ -739,3 +820,38 @@ class RunStore:
                 job_error=reason,
             ),
         )
+
+
+async def _add_proposal(
+    session: AsyncSession,
+    *,
+    repo: str,
+    text: str,
+    proposed_by: str,
+    source_run_id: str | None,
+    source: RuleSource,
+    source_key: str | None,
+) -> int:
+    """Insert a rule proposal, or return the one already saved for ``source_key``."""
+    inserted = (
+        await session.execute(
+            pg_insert(RuleProposalRow)
+            .values(
+                repo=repo,
+                text=text,
+                proposed_by=proposed_by,
+                source_run_id=source_run_id,
+                source=source,
+                source_key=source_key,
+                status="proposed",
+            )
+            .on_conflict_do_nothing(index_elements=[RuleProposalRow.source_key])
+            .returning(RuleProposalRow.id)
+        )
+    ).scalar_one_or_none()
+    if inserted is not None:
+        return int(inserted)
+    existing = (
+        await session.execute(select(RuleProposalRow.id).where(RuleProposalRow.source_key == source_key))
+    ).scalar_one()
+    return int(existing)

@@ -55,13 +55,13 @@ from rezerv_agents.domain.rule_proposal import (
 )
 from rezerv_agents.domain.run import Decision, Run, cost_by_stage
 from rezerv_agents.gateway.store import GatewayStore
+from rezerv_agents.hosts import is_loopback_host
 from rezerv_agents.logs import get_logger
 from rezerv_agents.reporting import asana_task_url, pr_url
 from rezerv_agents.statemachine import RunState, asana_status
 
 API_PREFIX = "/api/console"
 CONSOLE_HEADER = "X-Rezerv-Console"
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
 MAX_TEXT_CHARS = 4_000
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -218,14 +218,6 @@ class RuleOut(_Model):
 
 class RejectIn(_Model):
     note: str = Field(default="", max_length=MAX_TEXT_CHARS)
-
-
-def host_name(host_header: str) -> str:
-    """``Host`` without its port (IPv6 literals keep their brackets)."""
-    host = host_header.strip().lower()
-    if host.startswith("["):
-        return host[: host.find("]") + 1] if "]" in host else host
-    return host.rsplit(":", 1)[0] if ":" in host else host
 
 
 def create_console_app(
@@ -437,8 +429,8 @@ def create_console_app(
 
 
 def _refusal(request: Request) -> Response | None:
-    host = host_name(request.headers.get("host", ""))
-    if host not in LOOPBACK_HOSTS:
+    host = request.headers.get("host", "")
+    if not is_loopback_host(host):
         _log.warning("console request refused: host", extra={"host": host[:100]})
         return JSONResponse({"detail": "the Console only answers on localhost"}, status_code=421)
     if request.method not in ("GET", "HEAD"):

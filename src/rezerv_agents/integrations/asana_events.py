@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from rezerv_agents.config import Settings
-from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunStore
+from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunStore, TaskBusyError
 from rezerv_agents.domain.repo_config import RepoConfigError, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.integrations.asana import AsanaClient, AsanaError
@@ -150,13 +150,16 @@ class AsanaEvents:
             return f"refused: {exc}"
         bot = (await self._client.me())["gid"]
         agent_task = await read_task(self._client, task, self._asana, bot_gid=bot)
-        run = await self._runs.create_run(
-            task=agent_task,
-            repo=repo,
-            created_by=f"asana:{user}",
-            min_number=self._min_number,
-            asana_task_gid=task_gid,
-        )
+        try:
+            run = await self._runs.create_run(
+                task=agent_task,
+                repo=repo,
+                created_by=f"asana:{user}",
+                min_number=self._min_number,
+                asana_task_gid=task_gid,
+            )
+        except TaskBusyError as exc:  # another trigger for this task won the race since the check above
+            return f"ignored: {exc.run_id} is already working on this task"
         _log.info("run started from asana", extra={"run_id": run.id, "task": task_gid})
         return f"{run.id} started"
 
@@ -190,7 +193,7 @@ class AsanaEvents:
             await self._reply(task_gid, f"That is too long (over {MAX_COMMAND_CHARS} characters).")
             return f"refused: /{command.name} too long"
         if command.name == "remember":
-            return await self._remember(task_gid, run, actor, command.text)
+            return await self._remember(task_gid, run, actor, command.text, f"asana-story:{story_gid}")
         decision: Decision = command.name  # type: ignore[assignment]
         return await self._decide(task_gid, run, decision, actor, command.text)
 
@@ -211,12 +214,12 @@ class AsanaEvents:
             return f"refused: {run.id} has no plan"
         return f"{run.id}: {decision}"
 
-    async def _remember(self, task_gid: str, run: Run, actor: str, text: str) -> str:
+    async def _remember(self, task_gid: str, run: Run, actor: str, text: str, key: str) -> str:
         if not text:
             await self._reply(task_gid, "Usage: /remember <rule>. Nothing was saved.")
             return "refused: empty /remember"
         proposal = await self._runs.add_rule_proposal(
-            repo=run.repo, text=text, proposed_by=actor, source_run_id=run.id
+            repo=run.repo, text=text, proposed_by=actor, source_run_id=run.id, source_key=key
         )
         await self._reply(
             task_gid,

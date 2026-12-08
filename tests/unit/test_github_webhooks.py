@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import itertools
 import json
 from pathlib import Path
 from typing import Any
@@ -47,8 +48,12 @@ def payload(name: str) -> dict[str, Any]:
     return data
 
 
+_COMMENT_IDS = itertools.count(6001)
+
+
 def comment_payload(body: str, login: str = "alice", user_type: str = "User", pr: int = 42) -> dict[str, Any]:
     data = payload("issue_comment.created")
+    data["comment"]["id"] = next(_COMMENT_IDS)  # every comment on GitHub has its own ID
     data["comment"]["body"] = body
     data["comment"]["user"] = {"login": login, "id": 9, "type": user_type}
     data["sender"] = data["comment"]["user"]
@@ -419,6 +424,70 @@ async def test_a_failed_reply_does_not_undo_the_fix(db: AsyncEngine, tmp_path: P
     status, outcome = await rig.send("issue_comment", payload("issue_comment.created"))
     assert (status, outcome) == (200, f"{run.id}: /agent fix #1 queued (rule proposal #1)")
     assert (await rig.store.get_run(run.id)).state == RunState.CODING
+
+
+class CrashingCommenter(Commenter):
+    """Fails with an unexpected error the first time, so the handler fails after its first write."""
+
+    async def comment(self, repo: str, number: int, body: str) -> None:
+        if not self.fail:
+            self.fail = True
+            raise RuntimeError("connection pool closed")
+        self.comments.append((repo, number, body))
+
+
+async def test_a_redelivered_fix_is_neither_lost_nor_repeated(db: AsyncEngine, tmp_path: Path) -> None:
+    # review P2: the fix used to commit, then a failure before its rule proposal made GitHub redeliver;
+    # the redelivery was refused ("Nothing was started") and the proposal was never saved
+    rig = Rig(db, tmp_path, CrashingCommenter())
+    run = await rig.open_pr_run()
+    data = payload("issue_comment.created")
+    assert await rig.send("issue_comment", data, delivery="d1") == (500, "internal error")
+    status, outcome = await rig.send("issue_comment", data, delivery="d1")  # GitHub's redelivery
+    assert (status, outcome) == (200, f"{run.id}: /agent fix #1 already queued (rule proposal #1)")
+    assert len(await rig.store.stage_results(run.id, "fix_request")) == 1
+    (proposal,) = await rig.store.rule_proposals(REPO)
+    assert proposal["source"] == "agent_fix"
+    assert (await rig.store.get_run(run.id)).state == RunState.CODING
+    assert not any("Nothing was started" in c[2] for c in rig.github.comments)
+
+
+async def test_a_fix_and_its_rule_proposal_are_saved_together(rig: Rig, db: AsyncEngine) -> None:
+    run = await rig.open_pr_run()
+    async with db.begin() as conn:  # make saving the proposal fail
+        await conn.execute(
+            text(
+                "CREATE FUNCTION fail_proposal() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'proposal insert failed'; END $$"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE TRIGGER fail_proposal BEFORE INSERT ON rule_proposals "
+                "FOR EACH ROW EXECUTE FUNCTION fail_proposal()"
+            )
+        )
+    try:
+        assert await rig.send("issue_comment", payload("issue_comment.created")) == (500, "internal error")
+    finally:
+        async with db.begin() as conn:
+            await conn.execute(text("DROP TRIGGER fail_proposal ON rule_proposals"))
+            await conn.execute(text("DROP FUNCTION fail_proposal()"))
+    assert (await rig.store.get_run(run.id)).state == RunState.PR_OPEN  # nothing half-done
+    assert await rig.store.stage_results(run.id, "fix_request") == []
+    status, outcome = await rig.send("issue_comment", payload("issue_comment.created"))
+    assert status == 200
+    assert outcome.startswith(f"{run.id}: /agent fix #1 queued (rule proposal #")
+    assert len(await rig.store.rule_proposals(REPO)) == 1
+
+
+async def test_a_redelivered_remember_saves_one_proposal(db: AsyncEngine, tmp_path: Path) -> None:
+    rig = Rig(db, tmp_path, CrashingCommenter())
+    run = await rig.open_pr_run()
+    data = comment_payload("/remember Always use UTC in the database.")
+    assert await rig.send("issue_comment", data, delivery="d1") == (500, "internal error")
+    assert await rig.send("issue_comment", data, delivery="d1") == (200, f"{run.id}: rule proposal #1 saved")
+    assert len(await rig.store.rule_proposals(REPO)) == 1
 
 
 def test_parse_command() -> None:

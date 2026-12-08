@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -85,3 +86,21 @@ def cost_usd(usage: CallUsage, price: ModelPrice) -> float:
         + usage.cache_write_1h_tokens * tier.cache_write_1h
     )
     return round(total / PER_MILLION, 6)
+
+
+def worst_case_cost_usd(
+    *, body_bytes: int, max_tokens: int, price: ModelPrice, bytes_per_token: float
+) -> float:
+    """The most a call can cost, reserved against the budgets before it is sent.
+
+    The prompt is estimated at one token per ``bytes_per_token`` bytes of request body (JSON overhead makes
+    real prompts use fewer) and every prompt token is priced at the dearest input-side rate (plain input or a
+    cache write), since the request decides which it is. The answer is ``max_tokens`` at the output rate
+    (thinking counts towards ``max_tokens``)."""
+    prompt_tokens = math.ceil(body_bytes / bytes_per_token)
+    tier: TokenPrices = price
+    long_prompt, threshold = price.long_prompt, price.long_prompt_over
+    if long_prompt is not None and threshold is not None and prompt_tokens > threshold:
+        tier = long_prompt
+    input_rate = max(tier.input, tier.cache_write_5m, tier.cache_write_1h)
+    return round((prompt_tokens * input_rate + max_tokens * tier.output) / PER_MILLION, 6)
