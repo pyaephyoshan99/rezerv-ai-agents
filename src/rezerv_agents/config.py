@@ -151,6 +151,11 @@ class GatewaySettings(BaseModel):
     # A reservation stops counting after this long; normally the call is recorded and it is released much
     # sooner. It only matters if the gateway dies mid-call.
     reservation_ttl_seconds: float = Field(default=3600, gt=0)
+    # The most output tokens the agents' Claude CLI asks for in one call (CLAUDE_CODE_MAX_OUTPUT_TOKENS, set
+    # in the worker). Left alone, the CLI asks for up to 128,000, so each call would reserve $1.28 (Sonnet) to
+    # $2.56 (Opus) of output and a run would hit its budget early. Includes thinking. 1,024 is the CLI's
+    # thinking floor; 128,000 its own cap.
+    worker_max_output_tokens: int = Field(default=32_000, ge=1024, le=128_000)
     prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_PRICES))
 
 

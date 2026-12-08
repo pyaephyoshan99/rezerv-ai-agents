@@ -176,8 +176,9 @@ uv run rezerv-agents console     # http://127.0.0.1:8790/
 - **How the cap works:** before each model call, the gateway reserves the most the call could cost (its prompt
   estimated from the request size, plus `max_tokens` of output). If that doesn't fit in what is left of the run,
   daily or monthly budget, the call is refused. Calls in flight count until they finish, so parallel calls
-  can't overspend together. Near the end of a budget, a call with a large `max_tokens` can be refused even
-  though a smaller one would still fit.
+  can't overspend together. The agents ask for at most 32,000 output tokens a call
+  (`REZERV_GATEWAY__WORKER_MAX_OUTPUT_TOKENS`), so an Opus call reserves about $0.70. Near the end of a
+  budget, a call can be refused even though its real cost would have fit.
 - **Stop every model call immediately:** `uv run rezerv-agents kill-switch on`, or the button in the Console.
   Turn it off with `kill-switch off`.
 

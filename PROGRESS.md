@@ -55,12 +55,12 @@ The README and `docs/SETUP.md` now explain that budgets are a hard cap and how t
 
 ### How to run it
 ```bash
-uv run alembic upgrade head            # applies 0008 and 0009
+uv run rezerv-agents db upgrade        # applies 0008 and 0009
 uv run pytest tests/unit/test_gateway.py tests/unit/test_gateway_pricing.py tests/unit/test_request_limits.py
 uv run pytest tests/unit/test_asana_webhooks.py tests/unit/test_asana_events.py tests/unit/test_github_webhooks.py
 uv run pytest tests/unit/test_hosts.py tests/unit/test_console_api.py tests/unit/test_console_links.py
 ```
-All checks pass: ruff, `ruff format --check`, mypy --strict (92 files), pytest (1,218 tests, with Docker
+All checks pass: ruff, `ruff format --check`, mypy --strict (92 files), pytest (1,222 tests, with Docker
 required). The Console UI did not change.
 
 ### Assumptions
@@ -70,19 +70,33 @@ required). The Console UI did not change.
 - Two tests were changed on purpose:
   - `test_run_budget` used to assert that the last call "may go over by this call". That is the old behaviour
     this fix removes.
-  - `test_gateway_cli.py` raised its run limit from $1 to $5, because the real Claude CLI asks for a large
-    `max_tokens` (see below), so one call's worst case is over $1. The budget code is unchanged by this.
 - The GitHub test helper `comment_payload` now gives each comment its own ID, as GitHub does. Before, every
   comment shared one ID, which the new idempotency rightly treated as the same command.
 
+### Capping the agents' output tokens
+- **Problem:** the Claude CLI asks for `max_tokens: 128000` on every call, so each call would reserve about
+  $1.28 (Sonnet) or $2.56 (Opus) of output alone. With the $8 run budget, an Opus stage would be refused after
+  about $4–5 of real spending.
+- **Fix:** the worker now sets `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (new setting
+  `gateway.worker_max_output_tokens`, default 32,000, allowed 1,024–128,000). Checked against the current
+  Claude Code docs (https://code.claude.com/docs/en/env-vars, 2026-12-08):
+  - the variable sets "the maximum number of output tokens for most requests";
+  - thinking is capped one token below that limit, so the cap covers thinking too;
+  - the SDK's `env` is merged on top of the environment, and our worker builds that environment from scratch,
+    so the value reaches the CLI.
+- **Tests:** the real-CLI integration test now checks that every Messages call asks for at most 32,000 output
+  tokens, and runs again with its original $1 run limit. Two more tests cover the setting and its bounds.
+- **Real-model run: PASSED (2026-12-08, run R-0005).** `plan`, `approve`, `resume` on `var/sample-repo` with
+  `tests/fixtures/tasks/midnight-bug.md` and the $8 run budget unchanged.
+  - The run ended **DONE** for **$0.2473**: context $0.0020, planning $0.0977, testing $0.0409, coding
+    $0.0320, reviewing $0.0744, summaries $0.0004. The Reviewer approved and 7/7 tests pass.
+  - 16 model calls. The largest reservation was **$0.71** (Opus), against **$0.05** of real cost for the
+    dearest call. No call cost more than it reserved, nothing was refused, and no reservations were left
+    over.
+  - So with the cap, an Opus stage is refused only when less than about $0.71 of the $8 is left.
+
 ### Open questions
-- **Large reservations from the Claude CLI (`TODO(human)`).** The CLI sends `max_tokens: 128000`, so one
-  call reserves about $1.28 on Sonnet and about $2.56 on Opus, plus the prompt estimate.
-  - With an $8 run budget, an Opus stage is refused once about $4–5 has been spent, even though small calls
-    would still fit.
-  - Option: cap the CLI's output tokens in the worker (Claude Code has a setting for this). I have not done
-    this, because it changes agent behaviour and must be checked against the current Claude Code docs first.
-  - Option: raise the per-run budget a little to leave room for one worst-case call.
+- None from this change. The cap can be raised in config if a stage ever needs longer answers.
 - **Health checks, metrics, pinning GitHub Actions and Docker images, and UI improvements** were left for the
   next step, as agreed.
 

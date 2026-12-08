@@ -101,11 +101,14 @@ class FakeClaude:
     """Answers like the Messages API: the agent model returns its structured output, then finishes."""
 
     seen: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
+    max_tokens: list[int] = field(default_factory=list)  # of each Messages call
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
         model = body.get("model", "")
         self.seen.append((request.url.path, model, dict(request.headers)))
+        if "max_tokens" in body:
+            self.max_tokens.append(int(body["max_tokens"]))
         if request.url.path.endswith("/count_tokens"):
             return httpx.Response(200, json={"input_tokens": 10})
         tools = [t.get("name") for t in body.get("tools", [])]
@@ -174,8 +177,7 @@ async def rig(db: AsyncEngine, tmp_path: Path) -> Any:
     runs = RunStore(db)
     store = GatewayStore(db)
     run = await runs.create_run(task=TASK, repo="/r", created_by="t")
-    # the CLI asks for a large max_tokens, so one call reserves over $1 of worst case before it is sent
-    token = await store.issue(run_id=run.id, job_id=None, stage="planning", run_limit_usd=5.0)
+    token = await store.issue(run_id=run.id, job_id=None, stage="planning", run_limit_usd=1.0)
     fake = FakeClaude()
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
     app = create_gateway_app(
@@ -206,6 +208,9 @@ async def test_real_cli_goes_through_the_gateway(rig: Rig) -> None:
         assert headers["x-api-key"] == REAL_KEY  # the gateway put the real key in
         assert rig.token not in json.dumps(headers)
         assert model in ("claude-sonnet-5-5", "claude-haiku-5-5"), model
+    # the worker caps the CLI's output tokens, so a call's worst case stays small enough to reserve
+    assert rig.fake.max_tokens, "no Messages call had max_tokens"
+    assert max(rig.fake.max_tokens) <= GatewaySettings().worker_max_output_tokens == 32_000
     calls = await rig.store.calls(rig.run_id)
     assert calls, "no llm_calls recorded"
     assert all(c.status_code == 200 for c in calls)
@@ -260,6 +265,28 @@ async def test_worker_environment_holds_no_service_credentials(tmp_path: Path) -
     assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:1"
     assert not names & {"REZERV_DATABASE_URL", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"}
     assert "sk-ant-real-key" not in json.dumps(env)
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
+
+
+def test_worker_output_cap_follows_the_setting(tmp_path: Path) -> None:
+    from rezerv_agents.runtime.subprocess import worker_env
+
+    settings = Settings(gateway=GatewaySettings(worker_max_output_tokens=16_000))
+    env = worker_env(
+        GatewayCredentials(base_url="http://127.0.0.1:1", token="rzg_job-token"),  # noqa: S106 - fake
+        settings,
+        {},
+        tmp_path,
+    )
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16000"
+
+
+@pytest.mark.parametrize("value", [0, 1023, 128_001])
+def test_worker_output_cap_is_bounded(value: int) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        GatewaySettings(worker_max_output_tokens=value)
 
 
 async def test_unbound_runtime_refuses_to_run(tmp_path: Path) -> None:
