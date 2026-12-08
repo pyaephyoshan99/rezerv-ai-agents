@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { api } from "./api";
-import { ErrorNote, ExternalLink, Text } from "./components";
+import { ErrorNote, ExternalLink, Loading, PageHeader, Text } from "./components";
 import { when } from "./format";
 import type { RuleProposal, RuleStatus } from "./types";
 import { usePolling } from "./usePolling";
@@ -44,27 +44,40 @@ const OPEN: RuleStatus[] = ["proposed", "drafted", "duplicate", "not_a_rule", "d
 const REJECTABLE: RuleStatus[] = OPEN;
 
 export function Rules() {
-  const { data, error, reload } = usePolling(api.rules);
+  const poll = usePolling(api.rules);
+  const { data, reload } = poll;
   const [showAll, setShowAll] = useState(false);
-  if (!data) return error ? <ErrorNote error={error} /> : <p>Loading…</p>;
+  const header = (
+    <PageHeader
+      title="Rules"
+      subtitle="Corrections people asked the agents to remember. Approving one opens a PR adding it to the repo’s .agents/rules; a human merges that PR."
+      poll={poll}
+    />
+  );
+  if (!data) {
+    return (
+      <>
+        {header}
+        <Loading error={poll.error} />
+      </>
+    );
+  }
   const shown = showAll ? data : data.filter((r) => OPEN.includes(r.status));
   return (
-    <section>
+    <>
+      {header}
+      <section>
       <h2>Rule proposals ({shown.length})</h2>
-      <p className="muted small">
-        Corrections people asked the agents to remember. Approving one opens a PR adding it to the repo’s
-        .agents/rules; a human merges that PR.
-      </p>
       <label className="inline">
         <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show decided
         and merged proposals too
       </label>
-      <ErrorNote error={error} />
       {shown.length === 0 && <p className="muted">No rule proposals need attention.</p>}
       {shown.map((rule) => (
         <RuleCard key={rule.id} rule={rule} onDone={reload} />
       ))}
     </section>
+    </>
   );
 }
 

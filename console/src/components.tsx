@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 
-import { safeHref } from "./format";
+import { ago, safeHref, when } from "./format";
+import { RefreshIcon } from "./icons";
 import type { Plan, RunState } from "./types";
+import { useNow } from "./usePolling";
 
 const TONE: Partial<Record<RunState, string>> = {
   AWAITING_APPROVAL: "attention",
@@ -80,6 +82,7 @@ export function PlanView({ plan }: { plan: Plan }) {
       {plan.files.length > 0 && (
         <>
           <h4>Files</h4>
+          <Scroll>
           <table>
             <thead>
               <tr>
@@ -98,6 +101,7 @@ export function PlanView({ plan }: { plan: Plan }) {
               ))}
             </tbody>
           </table>
+          </Scroll>
         </>
       )}
       {plan.similar_patterns.length > 0 && (
@@ -134,4 +138,58 @@ export function PlanView({ plan }: { plan: Plan }) {
       )}
     </div>
   );
+}
+
+/** Wide tables scroll sideways inside this instead of pushing the page wider than the screen. */
+export function Scroll({ children, label }: { children: ReactNode; label?: string }) {
+  return (
+    <div className="scroll" role={label ? "region" : undefined} aria-label={label} tabIndex={label ? 0 : undefined}>
+      {children}
+    </div>
+  );
+}
+
+const RISK_TONE: Record<string, string> = { low: "good", medium: "attention", high: "bad" };
+
+export function RiskBadge({ risk }: { risk: string | null }) {
+  if (!risk) return <span className="badge muted">Risk not assessed</span>;
+  const label = risk.charAt(0).toUpperCase() + risk.slice(1);
+  return <span className={`badge ${RISK_TONE[risk.toLowerCase()] ?? "attention"}`}>{label} risk</span>;
+}
+
+interface Freshness {
+  error: string | null;
+  updatedAt: Date | null;
+  reload: () => Promise<void>;
+}
+
+/** The top of every page: title, subtitle, Refresh, and how fresh the data is. */
+export function PageHeader({ title, subtitle, poll }: { title: string; subtitle?: string; poll?: Freshness }) {
+  const now = useNow();
+  return (
+    <header className="page-header">
+      <div>
+        <h1>{title}</h1>
+        {subtitle && <p className="subtitle">{subtitle}</p>}
+      </div>
+      {poll && (
+        <div className="freshness">
+          <button className="refresh" onClick={() => void poll.reload()}>
+            <RefreshIcon /> Refresh
+          </button>
+          <span className="muted small">Updated {ago(poll.updatedAt, now)}</span>
+        </div>
+      )}
+      {poll?.error && poll.updatedAt && (
+        <p className="stale" role="alert">
+          Couldn’t refresh: {poll.error}. Showing data from {when(poll.updatedAt.toISOString())}.
+        </p>
+      )}
+    </header>
+  );
+}
+
+/** While the first load is in flight, or it failed. */
+export function Loading({ error }: { error: string | null }) {
+  return error ? <ErrorNote error={error} /> : <p className="muted">Loading…</p>;
 }

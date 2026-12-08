@@ -1,19 +1,21 @@
 import { api } from "./api";
-import { ErrorNote, StateBadge } from "./components";
+import { Loading, PageHeader, Scroll, StateBadge } from "./components";
 import { usd, when } from "./format";
 import { usePolling } from "./usePolling";
 
 export function Runs() {
-  const { data, error } = usePolling(api.runs);
-  if (!data) return error ? <ErrorNote error={error} /> : <p>Loading…</p>;
+  const poll = usePolling(api.runs);
+  const { data } = poll;
   return (
-    <section>
-      <h2>Runs</h2>
-      <ErrorNote error={error} />
-      {data.length === 0 ? (
+    <>
+      <PageHeader title="Runs" subtitle="Every agent run, newest first." poll={poll} />
+      {!data ? (
+        <Loading error={poll.error} />
+      ) : data.length === 0 ? (
         <p className="muted">No runs yet.</p>
       ) : (
-        <table className="runs">
+        <Scroll label="Runs table">
+        <table className="runs panel">
           <thead>
             <tr>
               <th>Run</th>
@@ -52,7 +54,8 @@ export function Runs() {
             ))}
           </tbody>
         </table>
+        </Scroll>
       )}
-    </section>
+    </>
   );
 }

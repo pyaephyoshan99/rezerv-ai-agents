@@ -18,3 +18,13 @@ export function safeHref(url: string | null): string | null {
     return null;
   }
 }
+
+/** "just now", "25s ago", "3 min ago", or the time for anything older than an hour. */
+export function ago(then: Date | null, now: Date): string {
+  if (!then) return "never";
+  const seconds = Math.max(0, Math.round((now.getTime() - then.getTime()) / 1000));
+  if (seconds < 10) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  return then.toLocaleTimeString();
+}

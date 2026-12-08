@@ -1,15 +1,30 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
-import { parseRoute } from "./App";
-import { ApprovalCard } from "./Approvals";
-import { safeHref } from "./format";
+import { parseRoute, Sidebar } from "./App";
+import { ApprovalCard, Approvals } from "./Approvals";
+import { PageHeader } from "./components";
+import { ago, safeHref } from "./format";
 import { KillSwitch } from "./KillSwitch";
 import { RuleCard } from "./Rules";
 import { RunDetail } from "./RunDetail";
 import { Runs } from "./Runs";
 import { approval, mockFetch, ruleProposal, runSummary } from "./test-fixtures";
+import type { Approval } from "./types";
+import type { Polled } from "./usePolling";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+function polled<T>(data: T | null, extra: Partial<Polled<T>> = {}): Polled<T> {
+  return { data, error: null, updatedAt: new Date(), reload: vi.fn(async () => undefined), ...extra };
+}
+
+const QUEUE = [
+  approval({ id: "R-0042", title: "Bookings crossing midnight fail", repo: "rezerv-backend" }),
+  approval({ id: "R-0041", title: "Show venue opening hours", repo: "rezerv-backend", risk: "low" }),
+];
 
 const decided = (status: string, rule: number | null = null) => ({
   body: { run: runSummary({ status }), rule_proposal_id: rule },
@@ -20,7 +35,7 @@ describe("approvals", () => {
     const calls = mockFetch(() => decided("Testing & coding"));
     const onDone = vi.fn();
     render(<ApprovalCard item={approval()} onDone={onDone} />);
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
     await screen.findByText("Done: R-0001 is now Testing & coding.");
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({
@@ -73,7 +88,7 @@ describe("approvals", () => {
   it("shows the server's refusal", async () => {
     mockFetch(() => ({ status: 409, body: { detail: "R-0001 is APPROVED, not waiting for plan approval" } }));
     render(<ApprovalCard item={approval()} onDone={() => undefined} />);
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
     expect((await screen.findByRole("alert")).textContent).toContain("not waiting for plan approval");
   });
 
@@ -87,7 +102,141 @@ describe("approvals", () => {
   });
 });
 
+describe("approvals page", () => {
+  it("lists the queue with its count and shows the first plan", () => {
+    render(<Approvals poll={polled(QUEUE)} />);
+    const queue = screen.getByRole("region", { name: /Review queue/ });
+    expect(within(queue).getByText("2")).toBeTruthy();
+    const items = within(queue).getAllByRole("link");
+    expect(items.map((a) => a.getAttribute("href"))).toEqual(["#/approvals/R-0042", "#/approvals/R-0041"]);
+    expect(items[0]?.getAttribute("aria-current")).toBe("true");
+    const plan = screen.getByRole("article", { name: "Approval R-0042" });
+    expect(within(plan).getByRole("heading", { name: "Bookings crossing midnight fail" })).toBeTruthy();
+    expect(within(plan).getByText("Plan v1")).toBeTruthy();
+    expect(within(plan).getByText("Medium risk")).toBeTruthy();
+    expect(within(plan).getByRole("link", { name: /Open Asana task/ }).getAttribute("href")).toBe(
+      "https://app.asana.com/0/0/5001",
+    );
+  });
+
+  it("shows the run named in the address", () => {
+    render(<Approvals poll={polled(QUEUE)} selectedId="R-0041" />);
+    expect(screen.getByRole("article", { name: "Approval R-0041" })).toBeTruthy();
+    expect(screen.getByText("Low risk")).toBeTruthy();
+    const current = screen.getAllByRole("link").find((a) => a.getAttribute("aria-current") === "true");
+    expect(current?.getAttribute("href")).toBe("#/approvals/R-0041");
+  });
+
+  it("says when the linked run is no longer waiting", () => {
+    render(<Approvals poll={polled(QUEUE)} selectedId="R-0007" />);
+    expect(screen.getByText("R-0007 is no longer waiting for approval.")).toBeTruthy();
+    expect(screen.getByRole("article", { name: "Approval R-0042" })).toBeTruthy();
+  });
+
+  it("an empty queue says so", () => {
+    render(<Approvals poll={polled<Approval[]>([])} />);
+    expect(screen.getByText("No plans are waiting for approval.")).toBeTruthy();
+    expect(screen.queryByRole("article")).toBeNull();
+  });
+
+  it("after a decision the page announces it and reloads the queue", async () => {
+    mockFetch(() => decided("Testing & coding"));
+    const poll = polled(QUEUE);
+    render(<Approvals poll={poll} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
+    const status = await screen.findAllByText("Done: R-0042 is now Testing & coding.");
+    expect(status.some((el) => el.getAttribute("role") === "status")).toBe(true);
+    expect(poll.reload).toHaveBeenCalled();
+  });
+
+  it("risks stay visible; the rest of the plan is one click away", () => {
+    const item = approval();
+    if (item.plan) item.plan.plan = { ...item.plan.plan, risks: ["Callers relied on the exception."] };
+    render(<ApprovalCard item={item} onDone={() => undefined} />);
+    expect(screen.getByRole("heading", { name: "Risks" })).toBeTruthy();
+    expect(screen.getByText("Callers relied on the exception.")).toBeTruthy();
+    const more = screen.getByText("More plan details").closest("details");
+    expect(more?.open).toBe(false);
+    expect(within(more as HTMLElement).getByText("src/Booking.cs")).toBeTruthy();
+  });
+
+  it("numbered steps with their files, and acceptance criteria", () => {
+    const item = approval();
+    if (item.plan) {
+      item.plan.plan = {
+        ...item.plan.plan,
+        steps: [
+          { id: 1, description: "Add a regression test", files: ["tests/BookingTests.cs"] },
+          { id: 2, description: "Roll the end date over midnight", files: [] },
+        ],
+      };
+    }
+    const { container } = render(<ApprovalCard item={item} onDone={() => undefined} />);
+    const steps = [...container.querySelectorAll("ol.steps > li")].map((li) => li.textContent);
+    expect(steps).toEqual(["1Add a regression testtests/BookingTests.cs", "2Roll the end date over midnight"]);
+    const criteria = screen.getByRole("heading", { name: "Acceptance criteria" }).parentElement as HTMLElement;
+    expect(within(criteria).getByText("23:00 to 01:00 is accepted")).toBeTruthy();
+    expect(within(criteria).getByText("AC1")).toBeTruthy();
+  });
+});
+
+describe("page header", () => {
+  it("Refresh reloads and the age of the data is shown", () => {
+    const poll = polled([1]);
+    render(<PageHeader title="Runs" poll={poll} />);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(poll.reload).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Updated just now")).toBeTruthy();
+  });
+
+  it("a failed refresh is a visible warning, not a silent stale page", () => {
+    const poll = polled([1], { error: "Service Unavailable", updatedAt: new Date(Date.now() - 60_000) });
+    render(<PageHeader title="Runs" poll={poll} />);
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t refresh: Service Unavailable");
+    expect(screen.getByText("Updated 1 min ago")).toBeTruthy();
+  });
+
+  it("ago", () => {
+    const now = new Date("2026-12-08T10:00:00Z");
+    expect(ago(null, now)).toBe("never");
+    expect(ago(new Date("2026-12-08T09:59:55Z"), now)).toBe("just now");
+    expect(ago(new Date("2026-12-08T09:59:35Z"), now)).toBe("25s ago");
+    expect(ago(new Date("2026-12-08T09:57:00Z"), now)).toBe("3 min ago");
+  });
+});
+
+describe("sidebar", () => {
+  it("shows the approvals count and marks the current page", () => {
+    mockFetch(() => ({ body: { on: false, changed_by: null, changed_at: null } }));
+    render(<Sidebar route={{ page: "run", id: "R-0001" }} approvals={polled(QUEUE)} actor="console:alice" />);
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    expect(within(nav).getByLabelText("2 waiting")).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: /Runs/ }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav).getByRole("link", { name: /Approvals/ }).getAttribute("aria-current")).toBeNull();
+    expect(screen.getByText(/acting as console:alice/)).toBeTruthy();
+  });
+
+  it("no count badge when nothing is waiting", () => {
+    mockFetch(() => ({ body: { on: false, changed_by: null, changed_at: null } }));
+    render(<Sidebar route={{ page: "approvals" }} approvals={polled<Approval[]>([])} actor="" />);
+    expect(screen.queryByLabelText(/waiting/)).toBeNull();
+  });
+});
+
 describe("kill switch", () => {
+  it("shows a change made elsewhere at the next refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let on = false;
+    mockFetch(() => ({ body: { on, changed_by: on ? "cli:ops" : null, changed_at: null } }));
+    render(<KillSwitch />);
+    await screen.findByRole("button", { name: "Kill switch" });
+    on = true; // turned on from the CLI
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(await screen.findByText("Kill switch ON")).toBeTruthy();
+  });
+
   it("turning it on needs a confirmation", async () => {
     const calls = mockFetch((_url, init) =>
       init?.method === "POST"
@@ -166,6 +315,9 @@ describe("helpers", () => {
     expect(parseRoute("#/rules")).toEqual({ page: "rules" });
     expect(parseRoute("")).toEqual({ page: "approvals" });
     expect(parseRoute("#/runs/<script>")).toEqual({ page: "approvals" });
+    expect(parseRoute("#/approvals")).toEqual({ page: "approvals" });
+    expect(parseRoute("#/approvals/R-0042")).toEqual({ page: "approvals", id: "R-0042" });
+    expect(parseRoute("#/approvals/<b>")).toEqual({ page: "approvals" });
   });
 
   it("only http(s) links", () => {
