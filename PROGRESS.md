@@ -15,8 +15,76 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M7: Agent Console v1 | **Done, merged** (PR #10, 2026-12-08); SSO is `TODO(human)`, so localhost only |
 | M8a: Rule proposals, Console rules page, rules PRs | **Done, merged** (PR #11, 2026-12-08) |
 | M8b: Eval runner | **Done, merged** (PR #12, 2026-12-08); real eval tasks are `TODO(human)` |
-| M9a: Knowledge layer, Context agent | **Built; awaiting human review** (branch `m9a-knowledge`); token measurement needs a real-model run |
-| M9b: Bug protocol (monitoring, watch job) | Not started (needs the monitoring tool, §17 item 9) |
+| M9a: Knowledge layer, Context agent | **Done, merged** (PR #13, 2026-12-08); token measurement needs a real-model run |
+| M9b: Bug protocol (monitoring, watch job) | Deferred by the pilot owner (needs the monitoring tool, §17 item 9) |
+| H1: Hardening from the 2026-12-08 review | **Built; awaiting human review** (branch `h1-hardening`) |
+
+---
+
+## H1: Hardening from the 2026-12-08 review (2026-12-08)
+
+An outside review of the repository (`docs/reviews/2026-12-08.md`, moved there from `review.md`) found two
+P1, four P2 and two P3 issues. Every finding was checked against the code and confirmed. H1 fixes all of them
+except the test-layout note (P3), and each fix starts with a test that failed on the old code.
+
+### What was built, finding by finding
+
+| Finding | Fix | Commit |
+|---|---|---|
+| **P1** Webhook bodies were read in full before the size check (chunked uploads, or a false `Content-Length`) | `api/limits.py: read_body_limited` stops reading as soon as the limit is passed: 413 when too large, 400 for a malformed `Content-Length`. Used by both webhooks and the gateway (new `gateway.max_request_bytes`, 32 MB) | `d2d563c` |
+| **P1** Budgets were checked before a call but charged after it, so a call (or several at once) could go past the limit | Each call **reserves its worst-case cost** before it is sent, under one advisory lock, counting recorded calls **and** the reservations of calls in flight. If that doesn't fit the run, daily or monthly budget, the call is refused. The reservation is released in the transaction that records the call, and also on upstream errors, an unreachable upstream, and broken streams. New table `gateway_reservations` (migration 0008) | `259f160` |
+| **P2** Asana comments linked to `/runs/<id>`, which is the JSON API, not the Console page | `console_links.console_run_url` builds `<console_url>/#/runs/<id>` | `67000b5` |
+| **P2** Events after the first 1,000 of an Asana delivery were dropped, yet Asana got a 200 | All events are stored in one transaction, inserted 1,000 rows at a time. Entries that are not objects are counted and logged | `e53baac` |
+| **P2** Two triggers at once (webhook plus poller) could start two runs for one task | `create_run` checks for an active run of the task under the lock that already numbers runs, and raises `TaskBusyError` | `6470617` |
+| **P2** `/agent fix` was committed before its rule proposal; a failure in between made GitHub redeliver, the redelivery was refused and the proposal lost | `request_fix` saves the fix and its proposal in one transaction. A **source key** (GitHub comment ID or Asana story GID) makes a retried `/agent fix` or `/remember` return what was already saved. New column `rule_proposals.source_key`, unique (migration 0009) | `a3717a2` |
+| **P3** The CLI and the Console's Host guard disagreed on what is loopback (`127.0.0.2` started, then got 421 on every request) | One parser, `hosts.is_loopback_host`, used by both. It also rejects malformed Host values the old guard let through (`127.0.0.1:port`, `[::1]x`) | `04bd33d` |
+| **P3** `pytest tests/unit` without Docker quietly skips the database tests | Not changed in H1 (CI already fails closed with `REZERV_REQUIRE_DOCKER=1`) | — |
+
+The README and `docs/SETUP.md` now explain that budgets are a hard cap and how the reservation works.
+
+### How the worst case is estimated
+- **Prompt:** one token per 3 bytes of request body (`gateway.reserve_bytes_per_token`). Each token is priced
+  at the dearest input-side rate (plain input, or a 5-minute or 1-hour cache write), and at the long-prompt
+  tier if the estimate is over that tier's threshold.
+- **Answer:** `max_tokens` at the output rate. `/v1/messages` now requires a positive integer `max_tokens`
+  (the API requires it anyway). `count_tokens` is free and reserves nothing.
+- **Expiry:** a reservation stops counting after `gateway.reservation_ttl_seconds` (1 hour). Normally it is
+  released when the call finishes; expiry only matters if the gateway dies mid-call.
+- If a call still costs more than it reserved, the gateway logs a warning "llm call cost more than its
+  reservation". For that, its prompt would have to average under 3 bytes per token.
+
+### How to run it
+```bash
+uv run alembic upgrade head            # applies 0008 and 0009
+uv run pytest tests/unit/test_gateway.py tests/unit/test_gateway_pricing.py tests/unit/test_request_limits.py
+uv run pytest tests/unit/test_asana_webhooks.py tests/unit/test_asana_events.py tests/unit/test_github_webhooks.py
+uv run pytest tests/unit/test_hosts.py tests/unit/test_console_api.py tests/unit/test_console_links.py
+```
+All checks pass: ruff, `ruff format --check`, mypy --strict (92 files), pytest (1,218 tests, with Docker
+required). The Console UI did not change.
+
+### Assumptions
+- One advisory lock serialises every budget check, across all runs. At pilot scale this costs a few
+  milliseconds per call.
+- A released reservation is deleted, not marked. The call itself is kept in `llm_calls`.
+- Two tests were changed on purpose:
+  - `test_run_budget` used to assert that the last call "may go over by this call". That is the old behaviour
+    this fix removes.
+  - `test_gateway_cli.py` raised its run limit from $1 to $5, because the real Claude CLI asks for a large
+    `max_tokens` (see below), so one call's worst case is over $1. The budget code is unchanged by this.
+- The GitHub test helper `comment_payload` now gives each comment its own ID, as GitHub does. Before, every
+  comment shared one ID, which the new idempotency rightly treated as the same command.
+
+### Open questions
+- **Large reservations from the Claude CLI (`TODO(human)`).** The CLI sends `max_tokens: 128000`, so one
+  call reserves about $1.28 on Sonnet and about $2.56 on Opus, plus the prompt estimate.
+  - With an $8 run budget, an Opus stage is refused once about $4–5 has been spent, even though small calls
+    would still fit.
+  - Option: cap the CLI's output tokens in the worker (Claude Code has a setting for this). I have not done
+    this, because it changes agent behaviour and must be checked against the current Claude Code docs first.
+  - Option: raise the per-run budget a little to leave room for one worst-case call.
+- **Health checks, metrics, pinning GitHub Actions and Docker images, and UI improvements** were left for the
+  next step, as agreed.
 
 ---
 
