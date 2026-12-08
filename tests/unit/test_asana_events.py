@@ -295,6 +295,15 @@ async def test_remember(rig: Rig) -> None:
     assert await rig.comment("/remember") == "refused: empty /remember"
 
 
+async def test_remember_processed_twice_saves_one_proposal(rig: Rig) -> None:
+    # the inbox retries an event whose processing failed part-way; the comment's story is the key
+    run = await rig.waiting_run()
+    story = rig.fake.add_comment(TASK_GID, "/remember Use DateTimeOffset for bookings", author=ALICE)
+    assert await rig.process(comment_event(story)) == f"{run.id}: rule proposal #1 saved"
+    assert await rig.process(comment_event(story)) == f"{run.id}: rule proposal #1 saved"
+    assert len(await rig.runs.rule_proposals(REPO)) == 1
+
+
 async def test_too_long_command(rig: Rig) -> None:
     await rig.waiting_run()
     assert await rig.comment("/revise " + "x" * 5_000) == "refused: /revise too long"

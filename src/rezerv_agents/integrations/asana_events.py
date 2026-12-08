@@ -193,7 +193,7 @@ class AsanaEvents:
             await self._reply(task_gid, f"That is too long (over {MAX_COMMAND_CHARS} characters).")
             return f"refused: /{command.name} too long"
         if command.name == "remember":
-            return await self._remember(task_gid, run, actor, command.text)
+            return await self._remember(task_gid, run, actor, command.text, f"asana-story:{story_gid}")
         decision: Decision = command.name  # type: ignore[assignment]
         return await self._decide(task_gid, run, decision, actor, command.text)
 
@@ -214,12 +214,12 @@ class AsanaEvents:
             return f"refused: {run.id} has no plan"
         return f"{run.id}: {decision}"
 
-    async def _remember(self, task_gid: str, run: Run, actor: str, text: str) -> str:
+    async def _remember(self, task_gid: str, run: Run, actor: str, text: str, key: str) -> str:
         if not text:
             await self._reply(task_gid, "Usage: /remember <rule>. Nothing was saved.")
             return "refused: empty /remember"
         proposal = await self._runs.add_rule_proposal(
-            repo=run.repo, text=text, proposed_by=actor, source_run_id=run.id
+            repo=run.repo, text=text, proposed_by=actor, source_run_id=run.id, source_key=key
         )
         await self._reply(
             task_gid,

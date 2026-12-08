@@ -259,6 +259,7 @@ class RuleProposalRow(Base):
         ),
         Index("rule_proposals_status", "status", "id"),
         Index("rule_proposals_repo_pr", "repo", "pr_number"),
+        Index("rule_proposals_source_key", "source_key", unique=True),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -267,6 +268,9 @@ class RuleProposalRow(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="remember")
     source_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
+    # The command that created it (``github-comment:<id>``, ``asana-story:<gid>``): a retried command
+    # finds its proposal instead of saving a second one. None for proposals from the Console.
+    source_key: Mapped[str | None] = mapped_column(String(200))
     proposed_by: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="proposed")
     draft_json: Mapped[dict[str, Any] | None] = mapped_column()

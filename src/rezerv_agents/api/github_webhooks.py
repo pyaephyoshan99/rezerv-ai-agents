@@ -199,11 +199,15 @@ class GitHubWebhooks:
             return f"refused: {login} is not allowed"
         actor = f"github:{login}"
         source = str(comment.get("html_url") or "")
+        # identifies this command, so a redelivery after a failure is not handled twice
+        key = f"github-comment:{comment['id']}" if isinstance(comment.get("id"), int) else None
         if command.name == "fix":
-            return await self._fix(repo, number, run, actor, command.text, source)
-        return await self._remember(repo, number, run, actor, command.text)
+            return await self._fix(repo, number, run, actor, command.text, source, key)
+        return await self._remember(repo, number, run, actor, command.text, key)
 
-    async def _fix(self, repo: str, number: int, run: Run, actor: str, text: str, source: str) -> str:
+    async def _fix(
+        self, repo: str, number: int, run: Run, actor: str, text: str, source: str, key: str | None
+    ) -> str:
         if not text:
             await self._reply(repo, number, "Usage: `/agent fix <what to change>`. Nothing was started.")
             return "refused: empty /agent fix"
@@ -213,7 +217,11 @@ class GitHubWebhooks:
             )
             return "refused: /agent fix too long"
         try:
-            fix = await self._store.request_fix(run.id, actor=actor, instruction=text, source=source)
+            # Section 9.4: fixes can teach a rule (the Rule Drafter marks one-off fixes `not_a_rule`). The
+            # fix and its proposal are saved together, so a failure cannot leave one without the other.
+            fix = await self._store.request_fix(
+                run.id, actor=actor, instruction=text, source=source, source_key=key, rule_repo=repo
+            )
         except NotPrOpenError:
             await self._reply(
                 repo,
@@ -222,19 +230,19 @@ class GitHubWebhooks:
                 "fix is running. Nothing was started.",
             )
             return f"refused: {run.id} is {run.state.value}"
+        if fix.duplicate:
+            return f"{run.id}: /agent fix #{fix.number} already queued (rule proposal #{fix.proposal_id})"
         await self._reply(
             repo,
             number,
             f"Working on `/agent fix` #{fix.number} for {run.id}. I'll push to this branch and comment "
             "here when the build, tests and review pass.",
         )
-        # Section 9.4: fixes can teach a rule. The Rule Drafter marks one-off fixes `not_a_rule`.
-        proposal = await self._store.add_rule_proposal(
-            repo=repo, text=text, proposed_by=actor, source_run_id=run.id, source="agent_fix"
-        )
-        return f"{run.id}: /agent fix #{fix.number} queued (rule proposal #{proposal})"
+        return f"{run.id}: /agent fix #{fix.number} queued (rule proposal #{fix.proposal_id})"
 
-    async def _remember(self, repo: str, number: int, run: Run, actor: str, text: str) -> str:
+    async def _remember(
+        self, repo: str, number: int, run: Run, actor: str, text: str, key: str | None
+    ) -> str:
         if not text:
             await self._reply(repo, number, "Usage: `/remember <rule>`. Nothing was saved.")
             return "refused: empty /remember"
@@ -244,7 +252,7 @@ class GitHubWebhooks:
             )
             return "refused: /remember too long"
         proposal = await self._store.add_rule_proposal(
-            repo=repo, text=text, proposed_by=actor, source_run_id=run.id
+            repo=repo, text=text, proposed_by=actor, source_run_id=run.id, source_key=key
         )
         await self._reply(
             repo,
