@@ -144,6 +144,7 @@ class GatewaySettings(BaseModel):
     upstream_timeout_seconds: float = Field(default=600, gt=0)
     daily_usd: float = Field(default=50, gt=0)  # UTC calendar day, all runs
     monthly_usd: float = Field(default=500, gt=0)  # UTC calendar month, all runs ("global" in section 10)
+    max_request_bytes: int = Field(default=32 * 1024 * 1024, gt=0)  # the Messages API's own request limit
     prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_PRICES))
 
 

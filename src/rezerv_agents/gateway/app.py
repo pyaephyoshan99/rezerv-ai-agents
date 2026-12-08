@@ -28,6 +28,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from rezerv_agents.api.limits import BadContentLengthError, BodyTooLargeError, read_body_limited
 from rezerv_agents.config import GatewaySettings, ModelPrice
 from rezerv_agents.db.store import RunStore
 from rezerv_agents.gateway.budgets import Spending, budget_refusal
@@ -137,7 +138,14 @@ def create_gateway_app(
             return api_error(403, "permission_error", "invalid, expired or revoked gateway token")
         if (await runs.kill_switch()).on:
             return await refuse(grant, "kill switch is on: all model calls are stopped")
-        body = await request.body()
+        try:
+            body = await read_body_limited(request, settings.max_request_bytes)
+        except BodyTooLargeError:
+            return api_error(
+                413, "request_too_large", f"request body is over {settings.max_request_bytes} bytes"
+            )
+        except BadContentLengthError:
+            return api_error(400, "invalid_request_error", "malformed Content-Length")
         try:
             payload = json.loads(body)
             model = payload["model"]
