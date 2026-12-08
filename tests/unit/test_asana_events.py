@@ -246,6 +246,39 @@ async def test_approve(rig: Rig) -> None:
     assert (await rig.runs.plans(run.id))[-1].approved_by == f"asana:{ALICE}"
 
 
+async def _revise_to_v2(rig: Rig, run: Run) -> None:
+    await rig.runs.decide(run.id, "revise", actor="other", plan_version=1, feedback="more")
+    job = await rig.runs.claim_job("test", run_id=run.id)
+    assert job is not None
+    await rig.runs.apply(
+        run.id,
+        Change(
+            plan=Plan.model_validate(make_plan_dict()),
+            transitions=[(RunState.AWAITING_APPROVAL, "v2")],
+            finish_job=job.id,
+        ),
+    )
+
+
+async def test_approve_names_the_plan_version(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    await _revise_to_v2(rig, run)
+    assert await rig.comment("/approve v1") == f"refused: {run.id} now has plan v2"
+    assert "now has plan v2, not v1" in rig.fake.comment_texts()[-1]
+    assert "/approve v2" in rig.fake.comment_texts()[-1]
+    # no version, after a revision
+    assert await rig.comment("/approve") == f"refused: {run.id} now has plan v2"
+    assert (await rig.runs.get_run(run.id)).state == RunState.AWAITING_APPROVAL
+    assert all(p.approved_by is None for p in await rig.runs.plans(run.id))
+    assert await rig.comment("/approve V2 looks good") == f"{run.id}: approve"
+    assert (await rig.runs.plans(run.id))[-1].approved_by == f"asana:{ALICE}"
+
+
+async def test_approve_with_text_that_is_not_a_version(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    assert await rig.comment("/approve looks good") == f"{run.id}: approve"  # v1 is the only plan
+
+
 async def test_revise_passes_feedback(rig: Rig) -> None:
     run = await rig.waiting_run()
     assert await rig.comment("/revise Also cover 24:00.") == f"{run.id}: revise"

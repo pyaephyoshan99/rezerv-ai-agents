@@ -12,8 +12,10 @@ stale event can at most cause a re-check. Events caused by the bot user itself a
 For the last two, the task gets a short reply saying why nothing started.
 
 **Commands.** A comment whose first word is ``/approve``, ``/revise <feedback>``, ``/stop`` or
-``/remember <rule>`` (case-insensitive) acts on the task's latest run. Only allowlisted authors may use them;
-others get a polite reply and nothing happens. The run's state changes are reported back by the outbox sender.
+``/remember <rule>`` (case-insensitive) acts on the task's latest run. ``/approve v2`` names the plan version
+read; a bare ``/approve`` is accepted only while the run has one plan, so a revision nobody read is never
+approved. Only allowlisted authors may use them; others get a polite reply and nothing happens. The run's
+state changes are reported back by the outbox sender.
 """
 
 from __future__ import annotations
@@ -24,7 +26,13 @@ from pathlib import Path
 from typing import Any
 
 from rezerv_agents.config import Settings
-from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunStore, TaskBusyError
+from rezerv_agents.db.store import (
+    NoPlanError,
+    NotAwaitingApprovalError,
+    RunStore,
+    StalePlanError,
+    TaskBusyError,
+)
 from rezerv_agents.domain.repo_config import RepoConfigError, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.integrations.asana import AsanaClient, AsanaError
@@ -37,6 +45,8 @@ MAX_COMMAND_CHARS = 4_000
 _COMMAND = re.compile(
     r"\A\s*/(?P<name>approve|revise|stop|remember)\b(?P<rest>.*)\Z", re.IGNORECASE | re.DOTALL
 )
+
+_VERSION = re.compile(r"\Av(?P<version>\d{1,6})\b", re.IGNORECASE)
 
 _log = get_logger(__name__)
 
@@ -52,6 +62,12 @@ def parse_command(text: str) -> Command | None:
     if match is None:
         return None
     return Command(name=match.group("name").lower(), text=match.group("rest").strip())
+
+
+def plan_version_of(text: str) -> int | None:
+    """The plan version named after ``/approve`` (``/approve v2``), or None if it names none."""
+    match = _VERSION.match(text.strip())
+    return int(match.group("version")) if match else None
 
 
 def resolve_repo(settings: Settings, target: str) -> str:
@@ -198,8 +214,15 @@ class AsanaEvents:
         return await self._decide(task_gid, run, decision, actor, command.text)
 
     async def _decide(self, task_gid: str, run: Run, decision: Decision, actor: str, text: str) -> str:
+        version = plan_version_of(text) if decision == "approve" else None
         try:
-            await self._runs.decide(run.id, decision, actor=actor, feedback=text)
+            await self._runs.decide(run.id, decision, actor=actor, plan_version=version, feedback=text)
+        except StalePlanError as exc:
+            await self._reply(
+                task_gid,
+                f"Nothing was approved: {exc}. Once you have read it, reply /approve v{exc.latest}.",
+            )
+            return f"refused: {run.id} now has plan v{exc.latest}"
         except NotAwaitingApprovalError:
             current = await self._runs.get_run(run.id)
             await self._reply(

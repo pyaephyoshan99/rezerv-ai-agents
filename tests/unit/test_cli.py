@@ -314,7 +314,7 @@ def test_submit_show_approve_resume(source_repo: Path, tmp_path: Path, database:
     assert "Run R-0001: AWAITING_APPROVAL" in shown.output
     assert "PLANNING -> AWAITING_APPROVAL" in shown.output
     assert "# Plan: Bookings crossing midnight fail" in shown.output
-    assert "Decide with: rezerv-agents approve R-0001" in shown.output
+    assert "Decide with: rezerv-agents approve R-0001 --plan-version 1" in shown.output
 
     approved = runner.invoke(app, ["approve", "R-0001"], obj=obj)
     assert approved.exit_code == 0, approved.output
@@ -345,6 +345,15 @@ def test_revise_and_stop_commands(source_repo: Path, tmp_path: Path, database: s
     assert revised.exit_code == 0, revised.output
     assert "R-0001: PLANNING" in revised.output
     runner.invoke(app, ["resume", "R-0001"], obj=obj, input="")
+
+    shown = runner.invoke(app, ["show", "R-0001"], obj=obj)
+    assert "Decide with: rezerv-agents approve R-0001 --plan-version 2" in shown.output
+    stale = runner.invoke(app, ["approve", "R-0001", "--plan-version", "1"], obj=obj)
+    assert stale.exit_code == 1
+    assert "R-0001 now has plan v2, not v1" in stale.output
+    unnamed = runner.invoke(app, ["approve", "R-0001"], obj=obj)
+    assert unnamed.exit_code == 1
+    assert "say which version you approve" in unnamed.output
 
     stopped = runner.invoke(app, ["stop", "R-0001"], obj=obj)
     assert stopped.exit_code == 0, stopped.output

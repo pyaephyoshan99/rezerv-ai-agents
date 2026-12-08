@@ -43,9 +43,11 @@ export const api = {
   runs: () => request<{ runs: RunSummary[] }>("/runs").then((r) => r.runs),
   run: (id: string) => request<RunDetail>(`/runs/${encodeURIComponent(id)}`),
   approvals: () => request<{ approvals: Approval[] }>("/approvals").then((r) => r.approvals),
-  approve: (id: string) => post<DecisionResult>(`/runs/${encodeURIComponent(id)}/approve`, {}),
-  revise: (id: string, feedback: string, rule: string | null) =>
-    post<DecisionResult>(`/runs/${encodeURIComponent(id)}/revise`, { feedback, rule }),
+  // approve and revise name the plan version on screen; the server refuses them (409) if a newer plan exists
+  approve: (id: string, planVersion: number) =>
+    post<DecisionResult>(`/runs/${encodeURIComponent(id)}/approve`, { plan_version: planVersion }),
+  revise: (id: string, planVersion: number, feedback: string, rule: string | null) =>
+    post<DecisionResult>(`/runs/${encodeURIComponent(id)}/revise`, { plan_version: planVersion, feedback, rule }),
   stop: (id: string) => post<DecisionResult>(`/runs/${encodeURIComponent(id)}/stop`, {}),
   killSwitch: () => request<KillSwitch>("/kill-switch"),
   setKillSwitch: (on: boolean) => post<KillSwitch>("/kill-switch", { on }),

@@ -42,7 +42,7 @@ describe("approvals", () => {
       url: "/api/console/runs/R-0001/approve",
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Rezerv-Console": "1" },
-      body: {},
+      body: { plan_version: 1 },
     });
     expect(onDone).toHaveBeenCalled();
   });
@@ -61,7 +61,7 @@ describe("approvals", () => {
     await screen.findByText("Done: R-0001 is now Planning. Rule proposal #7 saved.");
     expect(calls[0]).toMatchObject({
       url: "/api/console/runs/R-0001/revise",
-      body: { feedback: "Use DateTimeOffset.", rule: "Use DateTimeOffset." },
+      body: { plan_version: 1, feedback: "Use DateTimeOffset.", rule: "Use DateTimeOffset." },
     });
   });
 
@@ -72,7 +72,7 @@ describe("approvals", () => {
     fireEvent.change(screen.getByLabelText("What should the Planner change?"), { target: { value: "x" } });
     fireEvent.click(screen.getByRole("button", { name: "Send to Planner" }));
     await screen.findByText(/is now Planning/);
-    expect(calls[0]?.body).toEqual({ feedback: "x", rule: null });
+    expect(calls[0]?.body).toEqual({ plan_version: 1, feedback: "x", rule: null });
   });
 
   it("cancel needs a confirmation", async () => {
@@ -90,6 +90,26 @@ describe("approvals", () => {
     render(<ApprovalCard item={approval()} onDone={() => undefined} />);
     fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
     expect((await screen.findByRole("alert")).textContent).toContain("not waiting for plan approval");
+  });
+
+  it("a refused decision reloads the queue so the newer plan shows", async () => {
+    mockFetch(() => ({ status: 409, body: { detail: "R-0001 now has plan v2, not v1: review v2 and decide again" } }));
+    const onRefused = vi.fn();
+    render(<ApprovalCard item={approval()} onDone={() => undefined} onRefused={onRefused} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("now has plan v2");
+    expect(onRefused).toHaveBeenCalled();
+  });
+
+  it("says so when the plan changes while it is open", () => {
+    const first = approval();
+    const { rerender } = render(<ApprovalCard item={first} onDone={() => undefined} />);
+    expect(screen.queryByText(/changed to v2/)).toBeNull();
+    const second = approval();
+    if (second.plan) second.plan = { ...second.plan, version: 2 };
+    rerender(<ApprovalCard item={second} onDone={() => undefined} />);
+    expect(screen.getByText("This plan changed to v2 while you had it open. Read it again before you decide.")).toBeTruthy();
+    expect(screen.getByText("Plan v2")).toBeTruthy();
   });
 
   it("renders task and plan text as text, never as HTML", () => {
