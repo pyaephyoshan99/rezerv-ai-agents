@@ -101,7 +101,7 @@ To try it without a real product repo, copy `tests/fixtures/sample-dotnet-repo` 
 | `rezerv-agents run` / `plan` / `submit` | Start a task (run here, stop at the plan, or queue it) |
 | `rezerv-agents serve` | Run queued jobs, the gateway, and the GitHub/Asana webhooks |
 | `rezerv-agents runs`, `show <run-id>` | List runs; show one run's history, stages, cost and tokens |
-| `rezerv-agents approve` / `revise` / `stop <run-id>` | Decide on a plan waiting for approval |
+| `rezerv-agents approve` / `revise` / `stop <run-id>` | Decide on a plan waiting for approval (`--plan-version N` names the plan you read) |
 | `rezerv-agents console` | Web Console on localhost: approvals, runs, rules, kill switch |
 | `rezerv-agents kill-switch on\|off` | Stop or allow all model calls |
 | `rezerv-agents eval --repo <path>` | Re-run past solved tasks and compare rule sets |
@@ -163,6 +163,6 @@ cd console && npm ci && npm run typecheck && npm test && npm run build
 
 ## Status
 
-M0–M8 are merged. M9a (knowledge layer and Context agent) is in review. M9b (monitoring and the bug watch
+M0–M9a are merged, along with the H1 hardening fixes and the U1 Console layout. M9b (monitoring and the bug watch
 job) is deferred until a monitoring tool is chosen. Open items that need people (GitHub App, Asana setup,
 SSO, eval tasks) are listed in `BUILD_SPEC.md` §17 and `PROGRESS.md`.

@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from rezerv_agents.config import AgentRole, JobSettings
 from rezerv_agents.db.engine import make_engine
 from rezerv_agents.db.store import RunStore
-from rezerv_agents.jobs import JobRunner
+from rezerv_agents.domain.plan import Plan
+from rezerv_agents.jobs import Approval, JobRunner
 from rezerv_agents.runtime.base import AgentResult
 from rezerv_agents.runtime.fake import FakeRuntime
 from rezerv_agents.statemachine import RunState
@@ -59,7 +60,7 @@ async def test_run_survives_a_restart_at_plan_approval(
     try:
         store2 = RunStore(engine)
         assert (await store2.get_run(run_id)).state == RunState.AWAITING_APPROVAL
-        await store2.decide(run_id, "approve", actor="engineer@example.invalid")
+        await store2.decide(run_id, "approve", actor="engineer@example.invalid", plan_version=1)
         second = FakeRuntime([step_tester(), step_coder(), step_reviewer()])
         checks = ScriptedChecks(tests=[FAIL_FIRST, GREEN])
         runner2 = JobRunner(store2, services_for(settings, second, checks), worker_id="p2")
@@ -99,7 +100,7 @@ async def test_revise_from_another_process_sends_feedback_to_the_planner(
     fake = FakeRuntime([step_planner(), step_planner()])
     runner = JobRunner(store, services_for(settings_for(tmp_path), fake, ScriptedChecks(tests=[BASELINE])))
     await runner.run_until_idle(run_id)
-    await store.decide(run_id, "revise", actor="engineer", feedback="Also cover 00:00")
+    await store.decide(run_id, "revise", actor="engineer", feedback="Also cover 00:00", plan_version=1)
     run = await runner.run_until_idle(run_id)
 
     assert run.state == RunState.AWAITING_APPROVAL
@@ -107,6 +108,31 @@ async def test_revise_from_another_process_sends_feedback_to_the_planner(
     plans = await store.plans(run_id)
     assert [p.version for p in plans] == [1, 2]
     assert plans[0].feedback == "Also cover 00:00"
+
+
+async def test_terminal_approval_of_a_plan_revised_meanwhile_shows_the_new_plan(
+    db: AsyncEngine, source_repo: Path, tmp_path: Path
+) -> None:
+    """The engineer approves v1 in the terminal, but someone else had it revised to v2 in the meantime:
+    v1's approval must not approve v2. The terminal shows v2 and asks again."""
+    store = RunStore(db)
+    run_id = await _submit(store, source_repo)
+    fake = FakeRuntime([step_planner(), step_planner()])
+    runner = JobRunner(store, services_for(settings_for(tmp_path), fake, ScriptedChecks(tests=[BASELINE])))
+    shown: list[int] = []
+
+    async def approver(plan: Plan, markdown: str) -> Approval:
+        shown.append(len(await store.plans(run_id)))
+        if len(shown) == 1:  # while v1 is on screen, another person asks for a revision and v2 arrives
+            await store.decide(run_id, "revise", actor="other", feedback="more", plan_version=1)
+            await runner.run_until_idle(run_id)
+            return Approval(action="approve")
+        return Approval(action="stop")
+
+    run = await runner.drive(run_id, approver, actor="engineer")
+    assert shown == [1, 2]
+    assert run.state == RunState.CANCELLED
+    assert all(p.approved_by is None for p in await store.plans(run_id))
 
 
 async def test_interrupted_stage_needs_a_human(db: AsyncEngine, source_repo: Path, tmp_path: Path) -> None:
@@ -127,7 +153,7 @@ async def test_interrupted_stage_needs_a_human(db: AsyncEngine, source_repo: Pat
         services_for(settings_for(tmp_path), Hanging([step_planner()]), ScriptedChecks(tests=[BASELINE])),
     )
     await runner.run_until_idle(run_id)
-    await store.decide(run_id, "approve", actor="engineer")
+    await store.decide(run_id, "approve", actor="engineer", plan_version=None)
     task = asyncio.create_task(runner.run_until_idle(run_id))
     await asyncio.wait_for(started.wait(), timeout=10)
     task.cancel()

@@ -19,6 +19,54 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M9b: Bug protocol (monitoring, watch job) | Deferred by the pilot owner (needs the monitoring tool, §17 item 9) |
 | H1: Hardening from the 2026-12-08 review | **Done, merged** (PR #14, 2026-12-08) |
 | U1: Console layout | **Done, merged** (PR #15, 2026-12-08) |
+| H2a: Approval tied to the plan version | **Built; awaiting human review** (branch `h2a-approval-version`) |
+
+---
+
+## H2a: Approval tied to the plan version (2026-12-08)
+
+The follow-up review (`docs/reviews/2026-12-08-follow-up.md`, P1 "Bind approval to the plan the engineer
+reviewed") found that approving sent only the run ID, and the store approved whichever plan was newest. If a
+revision had produced v2 meanwhile, an engineer still looking at v1 would approve v2 without reading it. This
+is the first of the review's fixes; the others are listed under Open questions.
+
+### What was built
+- **Store** (`RunStore.decide`): takes the `plan_version` the person was shown, checked under the run lock.
+  - A different version: `StalePlanError`, and nothing is recorded (no approval, no event, no Tester job).
+  - No version: accepted for approve only while the run has a single plan (v1).
+  - Revise with an older version is refused the same way. Stop always works.
+- **Console**: Approve plan and Request changes send the version on screen; the API requires it (422
+  without it, 409 if a newer plan exists). After a 409 the queue reloads so the new plan shows. If a refresh
+  replaces the plan while it is open, the card says "This plan changed to v2 while you had it open".
+  Request changes is disabled when there is no plan.
+- **Request changes with "save as rule"**: the revision and the rule proposal are saved in one transaction
+  (`RunStore.revise_with_rule`); before, the revision was committed first and a failure lost the proposal.
+- **Asana**: `/approve v2` names the version; the plan comment now says "/approve v1 to start...". An old
+  version, or a bare `/approve` after a revision, gets a reply saying which version to read; nothing happens.
+- **Terminal** (`run`, `resume`): sends the version it printed. If the plan was revised meanwhile, it
+  prints why and shows the new plan.
+- **CLI**: `approve` and `revise` take `--plan-version N`; `show` prints the command with the version.
+- README: the Status section said M9a was in review; it now says M0–M9a, H1 and U1 are merged.
+
+### How to run it
+```bash
+uv run ruff check . && uv run ruff format --check . && uv run mypy src/
+uv run pytest                                   # Docker required for the database tests
+cd console && npm ci && npm run typecheck && npm test && npm run build
+```
+
+### Assumptions
+- Stopping a run does not check the version: stopping is always safe.
+- A bare `/approve` (and `rezerv-agents approve` without `--plan-version`) still works while there is only
+  v1, so the common case stays one word. Once a plan has been revised, the version must be named.
+- `/approve v2 looks good` is read as version 2; `/approve looks good` names no version.
+
+### Open questions (rest of the follow-up review, not started)
+- **Before a real repository:** run builds, tests and the agent worker in an isolated container (review P1).
+  Needs a decision on Docker or a VM, and on which package servers builds may reach (`TODO(human)`).
+- Later: pin `.agents/` config to the run's base commit; one bounded file-read path for all tools; generated
+  summaries as data; Planner "needs evidence" outcome; per-criterion review; data minimisation and retention
+  (needs a policy); readiness checks, job leases, pinning CI actions and images; test markers.
 
 ---
 

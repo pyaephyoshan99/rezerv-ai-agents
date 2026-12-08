@@ -280,7 +280,7 @@ def plan(
                 [
                     render_plan_markdown(latest.plan, title=final.task.title),
                     render_summary(final, await store.stage_results(final.id)).strip(),
-                    _decide_hint(final.id),
+                    _decide_hint(final.id, latest.version),
                 ]
             )
 
@@ -291,9 +291,10 @@ def plan(
     raise typer.Exit(code=0 if final.state == RunState.AWAITING_APPROVAL else exit_code(final.state))
 
 
-def _decide_hint(run_id: str) -> str:
+def _decide_hint(run_id: str, version: int) -> str:
     return (
-        f"Decide with: rezerv-agents approve {run_id} | revise {run_id} --feedback '...' | stop {run_id}"
+        f"Decide with: rezerv-agents approve {run_id} --plan-version {version}"
+        f" | revise {run_id} --feedback '...' | stop {run_id}"
         f" (then `rezerv-agents resume {run_id}`, or let `serve` continue it)"
     )
 
@@ -919,7 +920,7 @@ def show(ctx: typer.Context, run_id: RunIdArgument) -> None:
         if run.state == RunState.AWAITING_APPROVAL:
             latest = (await store.plans(run_id))[-1]
             parts.append(render_plan_markdown(latest.plan, title=run.task.title))
-            parts.append(_decide_hint(run_id))
+            parts.append(_decide_hint(run_id, latest.version))
         return "\n\n".join(parts)
 
     try:
@@ -928,11 +929,15 @@ def show(ctx: typer.Context, run_id: RunIdArgument) -> None:
         raise _fail(exc) from exc
 
 
-def _decide(ctx: typer.Context, run_id: str, decision: Decision, feedback: str = "") -> None:
+def _decide(
+    ctx: typer.Context, run_id: str, decision: Decision, plan_version: int | None, feedback: str = ""
+) -> None:
     settings: Settings = ctx.obj.settings
 
     async def main(store: RunStore) -> Run:
-        return await store.decide(run_id, decision, actor=_actor(), feedback=feedback)
+        return await store.decide(
+            run_id, decision, actor=_actor(), plan_version=plan_version, feedback=feedback
+        )
 
     try:
         run = asyncio.run(_with_store(settings, main))
@@ -941,10 +946,21 @@ def _decide(ctx: typer.Context, run_id: str, decision: Decision, feedback: str =
     typer.echo(f"{run.id}: {run.state.value} ({run.reason})")
 
 
+PlanVersionOption = Annotated[
+    int | None,
+    typer.Option(
+        "--plan-version",
+        min=1,
+        help="The plan version you read (`show` prints it). Refused if a newer plan exists. "
+        "Needed to approve once the plan has been revised.",
+    ),
+]
+
+
 @app.command()
-def approve(ctx: typer.Context, run_id: RunIdArgument) -> None:
+def approve(ctx: typer.Context, run_id: RunIdArgument, plan_version: PlanVersionOption = None) -> None:
     """Approve the plan of a run waiting for approval; `serve` (or `resume`) continues it."""
-    _decide(ctx, run_id, "approve")
+    _decide(ctx, run_id, "approve", plan_version)
 
 
 @app.command()
@@ -952,15 +968,16 @@ def revise(
     ctx: typer.Context,
     run_id: RunIdArgument,
     feedback: Annotated[str, typer.Option("--feedback", help="What the Planner should change.")],
+    plan_version: PlanVersionOption = None,
 ) -> None:
     """Send the plan back to the Planner with feedback."""
-    _decide(ctx, run_id, "revise", feedback)
+    _decide(ctx, run_id, "revise", plan_version, feedback)
 
 
 @app.command()
 def stop(ctx: typer.Context, run_id: RunIdArgument) -> None:
     """Stop a run waiting for plan approval (CANCELLED)."""
-    _decide(ctx, run_id, "stop")
+    _decide(ctx, run_id, "stop", None)
 
 
 @app.command("kill-switch")

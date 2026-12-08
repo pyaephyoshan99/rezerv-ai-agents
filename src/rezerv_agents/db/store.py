@@ -86,6 +86,25 @@ class NoPlanError(StoreError):
     pass
 
 
+class StalePlanError(StoreError):
+    """A decision named a plan version that is no longer the latest, or named none after a revision.
+
+    Nothing is recorded: the person must look at plan ``latest`` and decide again."""
+
+    def __init__(self, run_id: str, latest: int, shown: int | None) -> None:
+        if shown is None:
+            message = (
+                f"{run_id} has {latest} plan versions: say which version you approve "
+                f"(the latest is v{latest})"
+            )
+        else:
+            message = f"{run_id} now has plan v{latest}, not v{shown}: review v{latest} and decide again"
+        super().__init__(message)
+        self.run_id = run_id
+        self.latest = latest
+        self.shown = shown
+
+
 class NotPrOpenError(StoreError):
     """An `/agent fix` arrived while the run is not waiting on its open PR."""
 
@@ -486,35 +505,84 @@ class RunStore:
             await session.refresh(row)
             return _run(row)
 
-    async def decide(self, run_id: str, decision: Decision, *, actor: str, feedback: str = "") -> Run:
-        """A human's answer at ``AWAITING_APPROVAL``: approve, revise (with feedback) or stop."""
+    async def decide(
+        self,
+        run_id: str,
+        decision: Decision,
+        *,
+        actor: str,
+        plan_version: int | None,
+        feedback: str = "",
+    ) -> Run:
+        """A human's answer at ``AWAITING_APPROVAL``: approve, revise (with feedback) or stop.
+
+        ``plan_version`` is the version the person was shown. If a newer plan exists, approve and revise
+        raise ``StalePlanError`` and nothing is recorded. Approving with no version is accepted only while
+        the run has a single plan, so a person who never saw a revision cannot approve it. Stop always
+        works: stopping is safe whatever the person was shown.
+        """
         async with self._sessions() as session, session.begin():
-            row = await self._locked_run(session, run_id)
-            if row.state != RunState.AWAITING_APPROVAL.value:
-                raise NotAwaitingApprovalError(f"{run_id} is {row.state}, not waiting for plan approval")
-            latest = (
-                await session.execute(
-                    select(PlanRow).where(PlanRow.run_id == run_id).order_by(PlanRow.version.desc()).limit(1)
-                )
-            ).scalar_one_or_none()
-            if decision == "approve":
-                if latest is None:
-                    raise NoPlanError(f"{run_id} has no plan to approve")
-                self._transition(session, row, RunState.APPROVED, actor, f"plan v{latest.version} approved")
-                latest.approved_by = actor
-                latest.approved_at = datetime.now(UTC)
-                session.add(JobRow(run_id=run_id, kind="test", payload={}, status="queued", attempts=0))
-            elif decision == "revise":
-                text_feedback = feedback.strip() or "Please revise the plan."
-                self._transition(session, row, RunState.PLANNING, actor, "plan revision requested")
-                if latest is not None:
-                    latest.feedback = text_feedback
-                session.add(JobRow(run_id=run_id, kind="plan", payload={}, status="queued", attempts=0))
-            else:
-                self._transition(session, row, RunState.CANCELLED, actor, "stopped at plan approval")
-            await session.flush()
-            await session.refresh(row)
-            return _run(row)
+            return await self._decide(session, run_id, decision, actor, plan_version, feedback)
+
+    async def revise_with_rule(
+        self, run_id: str, *, actor: str, plan_version: int, feedback: str, rule: str
+    ) -> tuple[Run, int]:
+        """Revise like ``decide`` and save ``rule`` as a proposal in the same transaction.
+
+        Returns the run and the proposal ID. If either part fails, neither is saved."""
+        async with self._sessions() as session, session.begin():
+            run = await self._decide(session, run_id, "revise", actor, plan_version, feedback)
+            proposal = await _add_proposal(
+                session,
+                repo=run.repo,
+                text=rule,
+                proposed_by=actor,
+                source_run_id=run.id,
+                source="console",
+                source_key=None,
+            )
+            return run, proposal
+
+    async def _decide(
+        self,
+        session: AsyncSession,
+        run_id: str,
+        decision: Decision,
+        actor: str,
+        plan_version: int | None,
+        feedback: str,
+    ) -> Run:
+        row = await self._locked_run(session, run_id)
+        if row.state != RunState.AWAITING_APPROVAL.value:
+            raise NotAwaitingApprovalError(f"{run_id} is {row.state}, not waiting for plan approval")
+        latest = (
+            await session.execute(
+                select(PlanRow).where(PlanRow.run_id == run_id).order_by(PlanRow.version.desc()).limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest is not None and decision != "stop":
+            stale = plan_version is not None and plan_version != latest.version
+            unnamed = plan_version is None and decision == "approve" and latest.version > 1
+            if stale or unnamed:
+                raise StalePlanError(run_id, latest.version, plan_version)
+        if decision == "approve":
+            if latest is None:
+                raise NoPlanError(f"{run_id} has no plan to approve")
+            self._transition(session, row, RunState.APPROVED, actor, f"plan v{latest.version} approved")
+            latest.approved_by = actor
+            latest.approved_at = datetime.now(UTC)
+            session.add(JobRow(run_id=run_id, kind="test", payload={}, status="queued", attempts=0))
+        elif decision == "revise":
+            text_feedback = feedback.strip() or "Please revise the plan."
+            self._transition(session, row, RunState.PLANNING, actor, "plan revision requested")
+            if latest is not None:
+                latest.feedback = text_feedback
+            session.add(JobRow(run_id=run_id, kind="plan", payload={}, status="queued", attempts=0))
+        else:
+            self._transition(session, row, RunState.CANCELLED, actor, "stopped at plan approval")
+        await session.flush()
+        await session.refresh(row)
+        return _run(row)
 
     # ------------------------------------------------------------------ GitHub (M5)
 

@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from rezerv_agents.agents.planner import render_plan_markdown
-from rezerv_agents.db.store import RunStore, default_worker_id
+from rezerv_agents.db.store import RunStore, StalePlanError, default_worker_id
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.logs import get_logger
@@ -65,7 +65,12 @@ class JobRunner:
                 return run
             latest = (await self.store.plans(run_id))[-1]
             answer = await approve(latest.plan, render_plan_markdown(latest.plan, title=run.task.title))
-            await self.store.decide(run_id, answer.action, actor=actor, feedback=answer.feedback)
+            try:
+                await self.store.decide(
+                    run_id, answer.action, actor=actor, plan_version=latest.version, feedback=answer.feedback
+                )
+            except StalePlanError as exc:  # revised while the engineer was reading: show the new plan
+                self.services.notify(f"[{run_id}] {exc}")
 
     async def recover(self) -> list[str]:
         """Move runs whose job was left running by a dead process to NEEDS_HUMAN."""

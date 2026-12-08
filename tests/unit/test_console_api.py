@@ -158,7 +158,7 @@ async def test_pr_link_only_for_github_runs(rig: Rig) -> None:
 
 async def test_unknown_run(rig: Rig) -> None:
     assert (await rig.http.get("/api/console/runs/R-9999")).status_code == 404
-    assert (await rig.post("/runs/R-9999/approve")).status_code == 404
+    assert (await rig.post("/runs/R-9999/approve", {"plan_version": 1})).status_code == 404
     assert (await rig.http.get("/api/console/nope")).status_code == 404
 
 
@@ -179,21 +179,64 @@ async def test_me(rig: Rig) -> None:
 
 async def test_approve(rig: Rig) -> None:
     run = await rig.waiting_run()
-    response = await rig.post(f"/runs/{run.id}/approve")
+    response = await rig.post(f"/runs/{run.id}/approve", {"plan_version": 1})
     assert response.status_code == 200, response.text
     assert response.json()["run"]["state"] == "APPROVED"
     events = await rig.store.events(run.id)
     assert (events[-1].actor, events[-1].reason) == (ACTOR, "plan v1 approved")
     assert (await rig.store.plans(run.id))[-1].approved_by == ACTOR
-    again = await rig.post(f"/runs/{run.id}/approve")
+    again = await rig.post(f"/runs/{run.id}/approve", {"plan_version": 1})
     assert again.status_code == 409
     assert "not waiting for plan approval" in again.json()["detail"]
+
+
+async def _revised_to_v2(rig: Rig, run: Run) -> None:
+    await rig.store.decide(run.id, "revise", actor="other", plan_version=1, feedback="more")
+    job = await rig.store.claim_job("t", run_id=run.id)
+    assert job is not None
+    await rig.store.apply(
+        run.id,
+        Change(
+            plan=Plan.model_validate(make_plan_dict()),
+            transitions=[(RunState.AWAITING_APPROVAL, "v2")],
+            finish_job=job.id,
+        ),
+    )
+
+
+async def test_approving_an_older_plan_is_refused(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    await _revised_to_v2(rig, run)  # the page still shows v1
+    response = await rig.post(f"/runs/{run.id}/approve", {"plan_version": 1})
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"{run.id} now has plan v2, not v1: review v2 and decide again"
+    assert (await rig.store.get_run(run.id)).state == RunState.AWAITING_APPROVAL
+    assert all(p.approved_by is None for p in await rig.store.plans(run.id))
+    assert (await rig.post(f"/runs/{run.id}/approve", {"plan_version": 2})).status_code == 200
+
+
+async def test_approve_needs_the_plan_version(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    assert (await rig.post(f"/runs/{run.id}/approve")).status_code == 422
+    assert (await rig.store.get_run(run.id)).state == RunState.AWAITING_APPROVAL
+
+
+async def test_revising_an_older_plan_saves_no_rule(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    await _revised_to_v2(rig, run)
+    response = await rig.post(
+        f"/runs/{run.id}/revise", {"plan_version": 1, "feedback": "x", "rule": "a rule"}
+    )
+    assert response.status_code == 409
+    assert await rig.store.rule_proposals() == []
+    assert (await rig.store.get_run(run.id)).state == RunState.AWAITING_APPROVAL
 
 
 async def test_revise_and_save_as_rule(rig: Rig) -> None:
     run = await rig.waiting_run()
     response = await rig.post(
-        f"/runs/{run.id}/revise", {"feedback": "Use DateTimeOffset.", "rule": "Bookings use DateTimeOffset."}
+        f"/runs/{run.id}/revise",
+        {"plan_version": 1, "feedback": "Use DateTimeOffset.", "rule": "Bookings use DateTimeOffset."},
     )
     assert response.status_code == 200, response.text
     assert response.json()["run"]["state"] == "PLANNING"
@@ -208,7 +251,9 @@ async def test_revise_and_save_as_rule(rig: Rig) -> None:
 
 async def test_revise_without_rule(rig: Rig) -> None:
     run = await rig.waiting_run()
-    response = await rig.post(f"/runs/{run.id}/revise", {"feedback": "more tests", "rule": "   "})
+    response = await rig.post(
+        f"/runs/{run.id}/revise", {"plan_version": 1, "feedback": "more tests", "rule": "   "}
+    )
     assert response.json()["rule_proposal_id"] is None
     assert await rig.store.rule_proposals() == []
 
@@ -216,11 +261,13 @@ async def test_revise_without_rule(rig: Rig) -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {},
-        {"feedback": ""},
-        {"feedback": "x" * 4_001},
-        {"feedback": "x", "rule": "y" * 4_001},
-        {"feedback": "x", "z": 1},
+        {"plan_version": 1},
+        {"plan_version": 1, "feedback": ""},
+        {"plan_version": 1, "feedback": "x" * 4_001},
+        {"plan_version": 1, "feedback": "x", "rule": "y" * 4_001},
+        {"plan_version": 1, "feedback": "x", "z": 1},
+        {"feedback": "x"},
+        {"plan_version": 0, "feedback": "x"},
     ],
 )
 async def test_revise_input_is_validated(rig: Rig, body: dict[str, Any]) -> None:
@@ -238,7 +285,9 @@ async def test_stop(rig: Rig) -> None:
 
 async def test_failed_revise_saves_no_rule(rig: Rig) -> None:
     run = await rig.store.create_run(task=TASK, repo=REPO, created_by="t")
-    response = await rig.post(f"/runs/{run.id}/revise", {"feedback": "x", "rule": "a rule"})
+    response = await rig.post(
+        f"/runs/{run.id}/revise", {"plan_version": 1, "feedback": "x", "rule": "a rule"}
+    )
     assert response.status_code == 409
     assert await rig.store.rule_proposals() == []
 
@@ -263,7 +312,7 @@ async def test_parity_with_asana(rig: Rig) -> None:
     assert await asana.process(event) == f"{via_asana.id}: approve"
 
     via_console = await rig.waiting_run(asana_task="5002")
-    assert (await rig.post(f"/runs/{via_console.id}/approve")).status_code == 200
+    assert (await rig.post(f"/runs/{via_console.id}/approve", {"plan_version": 1})).status_code == 200
 
     a, c = await rig.store.get_run(via_asana.id), await rig.store.get_run(via_console.id)
     assert a.state == c.state == RunState.APPROVED
@@ -297,7 +346,9 @@ async def test_kill_switch(rig: Rig) -> None:
 
 async def test_kill_switch_stops_an_active_run(rig: Rig) -> None:
     run = await rig.waiting_run()
-    assert (await rig.post(f"/runs/{run.id}/approve")).status_code == 200  # the Tester job is queued
+    assert (
+        await rig.post(f"/runs/{run.id}/approve", {"plan_version": 1})
+    ).status_code == 200  # the Tester job is queued
     assert (await rig.post("/kill-switch", {"on": True})).status_code == 200
     services = Services(settings=rig.settings, runtime=FakeRuntime([]), checks_factory=lambda w, c, s: None)  # type: ignore[arg-type,return-value]
     stopped = await JobRunner(rig.store, services).run_until_idle(run.id)
@@ -503,7 +554,9 @@ async def test_rule_decisions_need_the_console_header_and_json(rig: Rig) -> None
 
 async def test_save_as_rule_is_recorded_as_a_console_proposal(rig: Rig) -> None:
     run = await rig.waiting_run()
-    response = await rig.post(f"/runs/{run.id}/revise", {"feedback": "use UTC", "rule": "Always use UTC"})
+    response = await rig.post(
+        f"/runs/{run.id}/revise", {"plan_version": 1, "feedback": "use UTC", "rule": "Always use UTC"}
+    )
     pid = response.json()["rule_proposal_id"]
     rule = await rig.get(f"/rules/{pid}")
     assert (rule["source"], rule["status"], rule["proposed_by"]) == ("console", "proposed", ACTOR)

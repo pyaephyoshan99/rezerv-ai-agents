@@ -66,7 +66,7 @@ def render_plan_comment(run: Run, plan: Plan, version: int) -> str:
         lines += ["", f"Files: {shown}{more}"]
     if plan.risks:
         lines += ["", "Risks:"] + [f"- {_clip(r, 300)}" for r in plan.risks[:MAX_LIST_ITEMS]]
-    lines += ["", COMMANDS_HELP]
+    lines += ["", COMMANDS_HELP.replace("/approve to", f"/approve v{version} to")]
     return "\n".join(lines)
 
 

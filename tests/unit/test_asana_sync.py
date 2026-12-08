@@ -110,7 +110,7 @@ async def test_outbox_rows_only_for_asana_runs(rig: Rig) -> None:
     assert await rig.store.outbox() == []
 
     run = await to_awaiting(rig, await rig.asana_run())
-    await rig.runs.decide(run.id, "approve", actor="asana:2001")
+    await rig.runs.decide(run.id, "approve", actor="asana:2001", plan_version=None)
     rows = await rig.store.outbox(run.id)
     assert [r["to_state"] for r in rows] == [
         "RECEIVED",
@@ -146,14 +146,14 @@ async def test_plan_ready_posts_the_plan_and_risk(rig: Rig) -> None:
     assert len(comments) == 2  # started + plan; INTAKE/CONTEXT/PLANNING only change the status field
     plan = comments[1]
     assert plan.startswith(f"Plan ready for {run.id} (version 1).")
-    assert "/approve" in plan
+    assert "/approve v1 to start" in plan
     assert "/revise <what to change>" in plan
     assert "/stop" in plan
 
 
 async def test_human_decisions_and_pr_comments(rig: Rig) -> None:
     run = await to_awaiting(rig, await rig.asana_run())
-    await rig.runs.decide(run.id, "revise", actor="asana:2001", feedback="more tests")
+    await rig.runs.decide(run.id, "revise", actor="asana:2001", plan_version=None, feedback="more tests")
     await rig.send_all()
     assert rig.status() == "Planning"
     assert "Revising the plan" in rig.fake.comment_texts()[-1]
@@ -168,7 +168,7 @@ async def test_human_decisions_and_pr_comments(rig: Rig) -> None:
             finish_job=job.id,
         ),
     )
-    await rig.runs.decide(run.id, "approve", actor="asana:2001")
+    await rig.runs.decide(run.id, "approve", actor="asana:2001", plan_version=2)
     job = await rig.runs.claim_job("t", run_id=run.id)
     assert job is not None
     await rig.runs.apply(
@@ -228,7 +228,7 @@ async def test_manual_only_and_cancelled(rig: Rig) -> None:
 
     other = await to_awaiting(rig, await rig.asana_run("5002"), risk=None)
     rig.fake.tasks["5002"] = {**rig.fake.tasks[TASK_GID], "gid": "5002"}
-    await rig.runs.decide(other.id, "stop", actor="asana:2001")
+    await rig.runs.decide(other.id, "stop", actor="asana:2001", plan_version=None)
     await rig.send_all()
     assert rig.fake.comment_texts("5002")[-1] == f"{other.id} was cancelled: stopped at plan approval"
 

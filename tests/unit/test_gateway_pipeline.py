@@ -184,7 +184,7 @@ async def test_kill_switch_while_waiting_for_approval(
     assert (await runner.run_until_idle(run.id)).state == RunState.AWAITING_APPROVAL
 
     await store.set_kill_switch(True, actor="ops")
-    await store.decide(run.id, "approve", actor="engineer")
+    await store.decide(run.id, "approve", actor="engineer", plan_version=None)
     after = await runner.run_until_idle(run.id)
     assert after.state == RunState.NEEDS_HUMAN
     assert [c.role for c in fake.calls] == [AgentRole.PLANNER]  # the Tester never started

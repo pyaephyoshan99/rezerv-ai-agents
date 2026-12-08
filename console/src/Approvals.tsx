@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { ErrorNote, ExternalLink, Loading, PageHeader, RiskBadge, Scroll, StateBadge, Text } from "./components";
 import { usd, when } from "./format";
 import { ExternalIcon } from "./icons";
@@ -64,7 +64,7 @@ export function Approvals({ poll, selectedId }: { poll: Polled<Approval[]>; sele
         <section className="detail panel" aria-label="Plan">
           {gone && <p className="muted">{selectedId} is no longer waiting for approval.</p>}
           {selected ? (
-            <ApprovalCard key={selected.run.id} item={selected} onDone={done} />
+            <ApprovalCard key={selected.run.id} item={selected} onDone={done} onRefused={() => poll.reload()} />
           ) : (
             <p className="muted">Nothing to review. New plans appear here when the Planner finishes.</p>
           )}
@@ -76,8 +76,21 @@ export function Approvals({ poll, selectedId }: { poll: Polled<Approval[]>; sele
 
 type Mode = "idle" | "revise" | "cancel";
 
-export function ApprovalCard({ item, onDone }: { item: Approval; onDone: (message: string) => void | Promise<void> }) {
+export function ApprovalCard({
+  item,
+  onDone,
+  onRefused,
+}: {
+  item: Approval;
+  onDone: (message: string) => void | Promise<void>;
+  /** The server refused the decision (409), for example because a newer plan exists: reload the queue. */
+  onRefused?: () => void | Promise<void>;
+}) {
   const { run, plan } = item;
+  // The queue refreshes while the card is open. If a revision replaces the plan, say so: the person may
+  // have read the old one.
+  const firstVersion = useRef(plan?.version);
+  const changed = plan !== null && firstVersion.current !== undefined && plan.version !== firstVersion.current;
   const [mode, setMode] = useState<Mode>("idle");
   const [feedback, setFeedback] = useState("");
   const [saveRule, setSaveRule] = useState(false);
@@ -98,6 +111,7 @@ export function ApprovalCard({ item, onDone }: { item: Approval; onDone: (messag
       await onDone(message);
     } catch (e) {
       setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) await onRefused?.();
     } finally {
       setBusy(false);
     }
@@ -123,6 +137,11 @@ export function ApprovalCard({ item, onDone }: { item: Approval; onDone: (messag
         <a href={`#/runs/${run.id}`}>Run details</a>
       </p>
 
+      {changed && (
+        <p className="stale" role="alert">
+          This plan changed to v{plan.version} while you had it open. Read it again before you decide.
+        </p>
+      )}
       {plan ? <PlanSections plan={plan.plan} feedback={plan.feedback} /> : <Text>No plan recorded yet.</Text>}
 
       {done && <p className="ok">{done}</p>}
@@ -130,10 +149,10 @@ export function ApprovalCard({ item, onDone }: { item: Approval; onDone: (messag
 
       {mode === "idle" && !done && (
         <div className="decide">
-          <button className="primary" disabled={busy || !plan} onClick={() => act(() => api.approve(run.id))}>
+          <button className="primary" disabled={busy || !plan} onClick={() => plan && act(() => api.approve(run.id, plan.version))}>
             Approve plan
           </button>
-          <button disabled={busy} onClick={() => setMode("revise")}>
+          <button disabled={busy || !plan} onClick={() => setMode("revise")}>
             Request changes
           </button>
           <button className="link danger" disabled={busy} onClick={() => setMode("cancel")}>
@@ -148,7 +167,7 @@ export function ApprovalCard({ item, onDone }: { item: Approval; onDone: (messag
           onSubmit={(e) => {
             e.preventDefault();
             const ruleText = saveRule ? (rule.trim() || feedback.trim()) : null;
-            void act(() => api.revise(run.id, feedback.trim(), ruleText));
+            if (plan) void act(() => api.revise(run.id, plan.version, feedback.trim(), ruleText));
           }}
         >
           <label>

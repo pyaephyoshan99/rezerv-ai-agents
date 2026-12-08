@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from rezerv_agents.db.store import (
@@ -15,6 +16,7 @@ from rezerv_agents.db.store import (
     NoPlanError,
     NotAwaitingApprovalError,
     RunStore,
+    StalePlanError,
     StoreError,
 )
 from rezerv_agents.domain.plan import Plan
@@ -102,20 +104,20 @@ async def test_approve_needs_a_plan_and_the_right_state(db: AsyncEngine) -> None
     store = RunStore(db)
     no_plan = await _at_approval(store, with_plan=False)
     with pytest.raises(NoPlanError):
-        await store.decide(no_plan, "approve", actor="e")
+        await store.decide(no_plan, "approve", actor="e", plan_version=None)
     assert (await store.get_run(no_plan)).state == RunState.AWAITING_APPROVAL
 
     fresh = await store.create_run(task=TASK, repo="/r", created_by="t")
     for decision in ("approve", "revise", "stop"):
         with pytest.raises(NotAwaitingApprovalError, match="R-0002 is RECEIVED, not waiting"):
-            await store.decide(fresh.id, decision, actor="e")  # type: ignore[arg-type]
+            await store.decide(fresh.id, decision, actor="e", plan_version=None)  # type: ignore[arg-type]
     assert (await store.get_run(fresh.id)).state == RunState.RECEIVED
 
 
 async def test_approve_records_who_and_queues_the_tester(db: AsyncEngine) -> None:
     store = RunStore(db)
     run_id = await _at_approval(store)
-    run = await store.decide(run_id, "approve", actor="engineer@example.invalid")
+    run = await store.decide(run_id, "approve", actor="engineer@example.invalid", plan_version=1)
     assert run.state == RunState.APPROVED
     plan = (await store.plans(run_id))[0]
     assert plan.approved_by == "engineer@example.invalid"
@@ -130,8 +132,99 @@ async def test_approve_records_who_and_queues_the_tester(db: AsyncEngine) -> Non
 async def test_stop_cancels_without_queueing(db: AsyncEngine) -> None:
     store = RunStore(db)
     run_id = await _at_approval(store)
-    assert (await store.decide(run_id, "stop", actor="e")).state == RunState.CANCELLED
+    assert (await store.decide(run_id, "stop", actor="e", plan_version=1)).state == RunState.CANCELLED
     assert await store.active_job(run_id) is None
+
+
+async def _revised(store: RunStore, run_id: str) -> None:
+    """Send ``run_id``'s plan back for revision and post plan v2."""
+    await store.decide(run_id, "revise", actor="other", feedback="more tests", plan_version=None)
+    job = await store.claim_job("w", run_id=run_id)
+    assert job is not None
+    await store.apply(
+        run_id,
+        Change(
+            plan=Plan.model_validate(make_plan_dict()),
+            transitions=[(RunState.AWAITING_APPROVAL, "")],
+            finish_job=job.id,
+        ),
+    )
+
+
+async def test_approving_an_older_plan_version_changes_nothing(db: AsyncEngine) -> None:
+    store = RunStore(db)
+    run_id = await _at_approval(store)
+    await _revised(store, run_id)  # the engineer is still looking at v1
+    before = await store.events(run_id)
+    with pytest.raises(StalePlanError, match=f"{run_id} now has plan v2, not v1") as caught:
+        await store.decide(run_id, "approve", actor="e", plan_version=1)
+    assert caught.value.latest == 2
+    assert (await store.get_run(run_id)).state == RunState.AWAITING_APPROVAL
+    assert all(p.approved_by is None for p in await store.plans(run_id))
+    assert await store.active_job(run_id) is None  # the Tester is not queued
+    assert await store.events(run_id) == before
+
+
+async def test_approving_without_a_version_is_refused_once_the_plan_was_revised(db: AsyncEngine) -> None:
+    store = RunStore(db)
+    run_id = await _at_approval(store)
+    await _revised(store, run_id)
+    with pytest.raises(StalePlanError, match="say which version"):
+        await store.decide(run_id, "approve", actor="e", plan_version=None)
+    assert (await store.get_run(run_id)).state == RunState.AWAITING_APPROVAL
+    run = await store.decide(run_id, "approve", actor="e", plan_version=2)
+    assert run.state == RunState.APPROVED
+    assert [p.approved_by for p in await store.plans(run_id)] == [None, "e"]
+
+
+async def test_revising_an_older_plan_version_is_refused(db: AsyncEngine) -> None:
+    store = RunStore(db)
+    run_id = await _at_approval(store)
+    await _revised(store, run_id)
+    with pytest.raises(StalePlanError):
+        await store.decide(run_id, "revise", actor="e", feedback="x", plan_version=1)
+    assert (await store.get_run(run_id)).state == RunState.AWAITING_APPROVAL
+    assert (await store.plans(run_id))[-1].feedback is None
+
+
+async def test_stop_works_whatever_version_was_shown(db: AsyncEngine) -> None:
+    store = RunStore(db)
+    run_id = await _at_approval(store)
+    await _revised(store, run_id)
+    assert (await store.decide(run_id, "stop", actor="e", plan_version=1)).state == RunState.CANCELLED
+
+
+async def test_a_revision_and_its_rule_proposal_are_saved_together(db: AsyncEngine) -> None:
+    store = RunStore(db)
+    run_id = await _at_approval(store)
+    async with db.begin() as conn:  # make saving the proposal fail
+        await conn.execute(
+            text(
+                "CREATE FUNCTION fail_proposal() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'proposal insert failed'; END $$"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE TRIGGER fail_proposal BEFORE INSERT ON rule_proposals "
+                "FOR EACH ROW EXECUTE FUNCTION fail_proposal()"
+            )
+        )
+    try:
+        with pytest.raises(DBAPIError):
+            await store.revise_with_rule(run_id, actor="e", feedback="x", plan_version=1, rule="Use UTC.")
+    finally:
+        async with db.begin() as conn:
+            await conn.execute(text("DROP TRIGGER fail_proposal ON rule_proposals"))
+            await conn.execute(text("DROP FUNCTION fail_proposal()"))
+    assert (await store.get_run(run_id)).state == RunState.AWAITING_APPROVAL  # nothing half-done
+    assert (await store.plans(run_id))[-1].feedback is None
+    run, proposal = await store.revise_with_rule(
+        run_id, actor="e", feedback="x", plan_version=1, rule="Use UTC."
+    )
+    assert run.state == RunState.PLANNING
+    (saved,) = await store.rule_proposals("/r")
+    assert (saved["id"], saved["text"], saved["source"]) == (proposal, "Use UTC.", "console")
 
 
 async def test_a_job_is_claimed_by_one_worker_only(db: AsyncEngine) -> None:

@@ -7,7 +7,9 @@ Endpoints (JSON, under ``/api/console``):
 - ``GET /approvals``: runs waiting for plan approval, with the plan;
 - ``POST /runs/{id}/approve | revise | stop``: the same ``RunStore.decide`` that Asana's comment commands
   use, so the effect and the audit trail (``run_events``, Asana outbox) are the same; only the actor differs.
-  ``revise`` can also save the feedback as a rule proposal ("save as rule", section 9.4);
+  ``approve`` and ``revise`` carry the ``plan_version`` on screen and get 409 if a newer plan exists, so a
+  decision never applies to a plan the person did not see. ``revise`` can also save the feedback as a rule
+  proposal ("save as rule", section 9.4), in the same transaction as the revision;
 - ``GET /kill-switch``, ``POST /kill-switch``;
 - ``GET /rules``, ``GET /rules/{id}``: rule proposals with their draft, status and rules PR (M8, 9.4);
   ``POST /rules/{id}/approve | reject``. Approval only marks the proposal ``approved``: ``serve`` opens the
@@ -43,7 +45,13 @@ from rezerv_agents.db.rule_store import (
     SelfApprovalError,
     WrongStatusError,
 )
-from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunNotFoundError, RunStore
+from rezerv_agents.db.store import (
+    NoPlanError,
+    NotAwaitingApprovalError,
+    RunNotFoundError,
+    RunStore,
+    StalePlanError,
+)
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.rule_proposal import (
     APPROVABLE,
@@ -166,7 +174,12 @@ class Approval(_Model):
     plan: PlanOut | None
 
 
+class ApproveIn(_Model):
+    plan_version: int = Field(ge=1)  # the version on screen; refused if a newer plan exists
+
+
 class ReviseIn(_Model):
+    plan_version: int = Field(ge=1)
     feedback: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     rule: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)  # "save as rule"
 
@@ -270,17 +283,28 @@ def create_console_app(
         plans = await store.plans(run_id)
         return PlanOut.model_validate(plans[-1], from_attributes=True) if plans else None
 
-    async def decide(run_id: str, decision: Decision, feedback: str = "") -> Run:
+    async def decide(
+        run_id: str, decision: Decision, *, plan_version: int | None, feedback: str = "", rule: str = ""
+    ) -> tuple[Run, int | None]:
+        proposal = None
         try:
-            run = await store.decide(run_id, decision, actor=actor, feedback=feedback)
+            if rule and plan_version is not None:  # revise with "save as rule": one transaction
+                run, proposal = await store.revise_with_rule(
+                    run_id, actor=actor, plan_version=plan_version, feedback=feedback, rule=rule
+                )
+            else:
+                run = await store.decide(
+                    run_id, decision, actor=actor, plan_version=plan_version, feedback=feedback
+                )
         except RunNotFoundError:
             raise HTTPException(404, f"run not found: {run_id}") from None
-        except NotAwaitingApprovalError as exc:
+        except (NotAwaitingApprovalError, NoPlanError, StalePlanError) as exc:
             raise HTTPException(409, str(exc)) from None
-        except NoPlanError as exc:
-            raise HTTPException(409, str(exc)) from None
-        _log.info("console decision", extra={"run_id": run_id, "decision": decision, "actor": actor})
-        return run
+        _log.info(
+            "console decision",
+            extra={"run_id": run_id, "decision": decision, "actor": actor, "plan_version": plan_version},
+        )
+        return run, proposal
 
     def rule_out(proposal: RuleProposal) -> RuleOut:
         blocked = None
@@ -357,26 +381,22 @@ def create_console_app(
         }
 
     @router.post("/runs/{run_id}/approve")
-    async def approve(run_id: str, body: EmptyIn) -> DecisionOut:
-        return DecisionOut(run=await summary(await decide(run_id, "approve")))
+    async def approve(run_id: str, body: ApproveIn) -> DecisionOut:
+        run, _ = await decide(run_id, "approve", plan_version=body.plan_version)
+        return DecisionOut(run=await summary(run))
 
     @router.post("/runs/{run_id}/revise")
     async def revise(run_id: str, body: ReviseIn) -> DecisionOut:
-        run = await decide(run_id, "revise", body.feedback.strip())
-        proposal = None
-        if body.rule is not None and body.rule.strip():
-            proposal = await store.add_rule_proposal(
-                repo=run.repo,
-                text=body.rule.strip(),
-                proposed_by=actor,
-                source_run_id=run.id,
-                source="console",
-            )
+        rule = (body.rule or "").strip()
+        run, proposal = await decide(
+            run_id, "revise", plan_version=body.plan_version, feedback=body.feedback.strip(), rule=rule
+        )
         return DecisionOut(run=await summary(run), rule_proposal_id=proposal)
 
     @router.post("/runs/{run_id}/stop")
     async def stop(run_id: str, body: EmptyIn) -> DecisionOut:
-        return DecisionOut(run=await summary(await decide(run_id, "stop")))
+        run, _ = await decide(run_id, "stop", plan_version=None)
+        return DecisionOut(run=await summary(run))
 
     @router.get("/kill-switch")
     async def kill_switch() -> KillSwitchOut:
