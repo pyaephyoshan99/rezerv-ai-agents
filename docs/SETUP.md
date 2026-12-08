@@ -165,8 +165,12 @@ The Agent Console (approvals, runs, rules, kill switch) runs on the same machine
 SSO is set up:
 
 ```bash
-uv run rezerv-agents console     # http://127.0.0.1:8790/
+cd console && npm ci && npm run build && cd ..   # once, and again after pulling Console changes
+uv run rezerv-agents console                     # http://127.0.0.1:8790/
 ```
+
+Plans waiting for approval are in the Approvals queue, beside the selected plan. Each plan has its own link
+(`#/approvals/R-0042`) that you can share with the other approvers.
 
 ## 5. Budgets and the kill switch
 
@@ -212,6 +216,9 @@ When all of this works, add the real repo:
 | Webhook 401s | `GITHUB_WEBHOOK_SECRET` must match the secret set on the App or in `gh webhook forward` |
 | Run stops with "base branch is not green" | The repo's own build or tests fail on the base branch. Fix those first |
 | Run stops with `NEEDS_HUMAN` "budget exceeded" | Raise the run budget in `.agents/config.yaml`, or check the daily limit |
+| Setting **Ready for agent** again does nothing | A task has at most one active run. Finish or `stop` the active run first |
+| Webhook 413s | The body was over 5 MB; GitHub and Asana events are far smaller, so check what is sending it |
+| The Console says "The Console UI is not built" | Build it first: `cd console && npm ci && npm run build` |
 | A run reports no symbol index | The .NET SDK or NuGet isn't reachable from the service. The run still plans, without context |
 
 More detail on each part: `PROGRESS.md` (sections M4b, M5, M6, M7, M9a) and `BUILD_SPEC.md` (sections 8, 9

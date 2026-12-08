@@ -43,7 +43,11 @@ each other's transcripts.
   secrets and call Claude through an **LLM gateway** using a short-lived, per-job token.
 - **Budgets and kill switch:** the gateway enforces per-run, daily and monthly budgets as a hard cap: before
   each model call it reserves the call's worst-case cost and refuses the call if that doesn't fit, even when
-  several calls run at once. A kill switch (`rezerv-agents kill-switch on`) stops every model call at once.
+  several calls run at once. Agents' replies are capped at `gateway.worker_max_output_tokens` (32,000 by
+  default), which keeps each reservation small. A kill switch (`rezerv-agents kill-switch on`) stops every
+  model call at once.
+- **Request limits:** webhook and gateway bodies are read only up to a size limit; anything larger is refused
+  before it is fully read. A retried `/agent fix` or `/remember` command is saved only once.
 - **Path policy:** agents can only write the paths their role allows, and blocked paths (`.git`, `.env*`,
   keys, `.agents/`) are never readable.
 - **Command allowlist:** agents run commands only from the target repo's allowlist, never through a shell.
@@ -75,6 +79,17 @@ uv run rezerv-agents run --repo <target> --task-file task.md --type bug
 
 `run` stops at the plan and asks for approval in the terminal, then runs tests, code and review.
 `plan` stops after the plan. `submit` plus `serve` runs the same pipeline in the background.
+
+To review plans in the browser instead, build the Console once and start it:
+
+```bash
+cd console && npm ci && npm run build && cd ..
+uv run rezerv-agents console                             # open http://127.0.0.1:8790/
+```
+
+Approvals shows the review queue beside the selected plan, with Approve plan, Request changes and Cancel run.
+Runs, run detail and Rules are in the sidebar, with the kill switch. Each plan has its own link
+(`#/approvals/R-0042`).
 
 To try it without a real product repo, copy `tests/fixtures/sample-dotnet-repo` into `var/sample-repo` and
 `git init` it. The exact commands are in `PROGRESS.md` (M4a smoke test).
