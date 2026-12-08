@@ -7,6 +7,7 @@ The agents never merge, never force-push, and only push to `agent/*` branches.
 - Full specification: [`BUILD_SPEC.md`](BUILD_SPEC.md)
 - What is built, how to run each part, and open questions: [`PROGRESS.md`](PROGRESS.md)
 - Rules for working in this repo (including with Claude Code): [`CLAUDE.md`](CLAUDE.md)
+- Connecting a product repo, GitHub and Asana for the pilot: [`docs/SETUP.md`](docs/SETUP.md)
 
 ## How a run works
 
