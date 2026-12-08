@@ -109,14 +109,21 @@ def render_history(events: list[RunEvent], results: list[StageResult]) -> str:
 
 
 def render_llm_calls(calls: Sequence[LlmCall]) -> str:
-    """Every model call the gateway recorded, summed per stage (the authoritative cost)."""
-    by_stage: dict[str, tuple[int, float]] = {}
+    """Every model call the gateway recorded, summed per stage (the authoritative cost).
+
+    Input tokens count everything the model read: uncached, cache reads and cache writes (M9 compares them).
+    """
+    by_stage: dict[str, tuple[int, float, int]] = {}
     for call in calls:
-        count, cost = by_stage.get(call.stage, (0, 0.0))
-        by_stage[call.stage] = (count + 1, cost + call.cost_usd)
+        count, cost, read = by_stage.get(call.stage, (0, 0.0, 0))
+        tokens = call.input_tokens + call.cache_read_tokens + call.cache_write_tokens
+        by_stage[call.stage] = (count + 1, cost + call.cost_usd, read + tokens)
     total = sum(c.cost_usd for c in calls)
     lines = [f"Model calls (gateway): {len(calls)}, ${total:.4f}"]
-    lines += [f"  {stage}: {count} call(s), ${cost:.4f}" for stage, (count, cost) in by_stage.items()]
+    lines += [
+        f"  {stage}: {count} call(s), ${cost:.4f}, {read:,} input tokens"
+        for stage, (count, cost, read) in by_stage.items()
+    ]
     failed = [c for c in calls if c.status_code >= 400]
     if failed:
         lines.append(f"  {len(failed)} call(s) failed upstream (status {failed[-1].status_code})")

@@ -20,6 +20,8 @@ M6 tables (Asana):
   wants a webhook answer within seconds. Events have no ID, so ``dedupe_key`` is the SHA-256 of the event;
 - ``asana_outbox``: one row per state change of an Asana run, written in the same transaction as the change.
   A sender sets the task's fields and posts comments in order, retrying when Asana is unavailable.
+M9a: ``folder_summaries``: short model-written summaries of code folders, per repo, folder and content hash
+(``knowledge/summaries.py``); a row is never updated, a changed folder gets a new row.
 M8a: ``rule_proposals`` gains its source, the Rule Drafter's draft, the decision, the rules PR, and a lease
 (migration 0006). Statuses are listed in ``domain/rule_proposal.py``.
 
@@ -266,6 +268,21 @@ class RuleProposalRow(Base):
     pr_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
+
+
+class FolderSummaryRow(Base):
+    """A folder summary for one version of a folder's files (M9)."""
+
+    __tablename__ = "folder_summaries"
+    __table_args__ = (UniqueConstraint("repo", "folder", "content_hash", name="folder_summaries_unique"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    repo: Mapped[str] = mapped_column(Text, nullable=False)
+    folder: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = _now()
 
 
 QUEUE_STATUSES = ("pending", "done", "failed")

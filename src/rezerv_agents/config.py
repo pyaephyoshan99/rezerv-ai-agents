@@ -228,6 +228,33 @@ class AsanaSettings(BaseModel):
         return bool(user_gid) and user_gid in self.allowed_users
 
 
+def _default_tools_dir() -> Path:
+    # Same layout as the prompts: repository root /tools.
+    return Path(__file__).resolve().parents[2] / "tools"
+
+
+class KnowledgeSettings(BaseModel):
+    """Knowledge layer (BUILD_SPEC.md sections 12.5 and 16, M9): symbol index, summaries, Context agent.
+
+    ``enabled`` turns the context stage on in ``run`` and ``serve``. Off, runs go straight from intake to
+    planning, as before M9 (useful to compare token use).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool = True
+    cache_dir: Path = Path("var/knowledge")  # <repo>/<sha>.json
+    indexer_project: Path = Field(default_factory=lambda: _default_tools_dir() / "roslyn-indexer")
+    indexer_build_dir: Path = Path("var/tools/roslyn-indexer")
+    timeout_seconds: int = Field(default=600, gt=0)
+    max_index_bytes: int = Field(default=50_000_000, gt=0)
+    summary_batch_size: int = Field(default=15, gt=0, le=50)  # folders per summary call
+    max_new_summaries_per_run: int = Field(default=60, ge=0)  # the rest wait for the next run
+    summary_max_cost_usd: float = Field(default=0.10, gt=0)  # per summary call (Haiku)
+    context_max_cost_usd: float = Field(default=0.50, gt=0)  # the Context agent's call
+    max_overview_chars: int = Field(default=12_000, gt=0)
+
+
 class RulesSettings(BaseModel):
     """Rule proposals (BUILD_SPEC.md section 9.4, M8): drafting in ``serve``, approval, rules PRs."""
 
@@ -295,6 +322,7 @@ class Settings(BaseSettings):
     asana: AsanaSettings = AsanaSettings()
     console: ConsoleSettings = ConsoleSettings()
     rules: RulesSettings = RulesSettings()
+    knowledge: KnowledgeSettings = KnowledgeSettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod

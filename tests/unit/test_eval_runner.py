@@ -275,7 +275,10 @@ def database(db: object, pg_url: str) -> str:
 def cli_context(tmp_path: Path, database: str, script: list[Any], checks: EvalChecks) -> AppContext:
     runtime = FakeRuntime(script)
     return AppContext(
-        settings=settings_for(tmp_path, database), runtime_factory=lambda s: runtime, checks_factory=checks
+        settings=settings_for(tmp_path, database),
+        runtime_factory=lambda s: runtime,
+        checks_factory=checks,
+        knowledge_factory=lambda s, e: None,
     )
 
 

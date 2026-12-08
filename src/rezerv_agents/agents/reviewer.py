@@ -90,7 +90,7 @@ async def run_reviewer(
             fix_instruction=fix_instruction,
         ),
         workspace=workspace,
-        allowed_tools=default_tools_for(ROLE),
+        allowed_tools=default_tools_for(ROLE, workspace),
         write_policy=build_write_policy(ROLE, workspace, repo_config),
         output_schema=Review,
         budget=budget,

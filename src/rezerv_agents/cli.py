@@ -39,7 +39,10 @@ from rezerv_agents.statemachine import TERMINAL, InvalidTransitionError, RunStat
 from rezerv_agents.workspace import next_run_id
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
     from rezerv_agents.evals.report import EvalReport
+    from rezerv_agents.knowledge.base import KnowledgeBase
 
 app = typer.Typer(
     name="rezerv-agents",
@@ -87,6 +90,17 @@ def default_asana_token(settings: Settings) -> str:
     return load_token(settings.asana, os.environ)
 
 
+def default_knowledge_factory(settings: Settings, engine: AsyncEngine) -> KnowledgeBase | None:
+    """The knowledge layer (M9) when ``knowledge.enabled``: Roslyn indexer plus the summaries table."""
+    if not settings.knowledge.enabled:
+        return None
+    from rezerv_agents.db.knowledge_store import FolderSummaryStore
+    from rezerv_agents.knowledge.base import Knowledge
+    from rezerv_agents.knowledge.indexer import RoslynIndexer
+
+    return Knowledge(RoslynIndexer(settings.knowledge, settings.commands), FolderSummaryStore(engine))
+
+
 def default_checks_factory(workspace: Path, repo_config: RepoConfig, settings: Settings) -> CheckRunner:
     return RepoCheckRunner(workspace=workspace, repo_config=repo_config, command_settings=settings.commands)
 
@@ -100,6 +114,7 @@ class AppContext:
     github_transport: Any = None  # an httpx transport for GitHub API calls (tests); None = the network
     asana_token: Callable[[Settings], str] = default_asana_token
     asana_transport: Any = None  # an httpx transport for Asana API calls and downloads (tests)
+    knowledge_factory: Callable[[Settings, AsyncEngine], KnowledgeBase | None] = default_knowledge_factory
 
 
 @app.callback()
@@ -184,6 +199,39 @@ def validate_config(repo: RepoPathOption) -> None:
         f"ok: {config_path(repo)} (base_branch={cfg.base_branch}, "
         f"{len(cfg.commands.allowed)} allowed command prefixes, {len(cfg.areas)} areas)"
     )
+
+
+@app.command("index")
+def index_command(ctx: typer.Context, repo: RepoPathOption) -> None:
+    """Build (or reuse) the symbol index for a local repo's checked-out commit and print what it holds (M9).
+
+    The same index the context stage uses; it is cached in knowledge.cache_dir. Builds the Roslyn indexer
+    the first time (needs the .NET SDK).
+    """
+    from rezerv_agents.knowledge.index import KnowledgeError, read_index
+    from rezerv_agents.knowledge.indexer import RoslynIndexer
+    from rezerv_agents.workspace import WorkspaceError, run_git
+
+    settings = ctx.ensure_object(AppContext).settings
+    root = repo.resolve()
+
+    async def main() -> Path:
+        sha = (await run_git(["rev-parse", "HEAD"], cwd=root, git=settings.git)).strip()
+        indexer = RoslynIndexer(settings.knowledge, settings.commands)
+        return await indexer.index(repo=str(root), root=root, sha=sha)
+
+    try:
+        path = asyncio.run(main())
+        index = read_index(path, max_bytes=settings.knowledge.max_index_bytes)
+    except (KnowledgeError, WorkspaceError) as exc:
+        raise _fail(exc) from exc
+    kinds: dict[str, int] = {}
+    for symbol in index.symbols:
+        kinds[symbol.kind] = kinds.get(symbol.kind, 0) + 1
+    listed = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items(), key=lambda item: -item[1]))
+    references = sum(len(s.references) for s in index.symbols)
+    typer.echo(f"{len(index.files)} files, {len(index.symbols)} symbols ({listed}), {references} references")
+    typer.echo(f"Index: {path}")
 
 
 TaskFileOption = Annotated[
@@ -456,6 +504,7 @@ async def _agent_services(
             notify=_notify,
             gateway=gateway,
             github=github,
+            knowledge=app_ctx.knowledge_factory(settings, store.engine),
         )
 
 

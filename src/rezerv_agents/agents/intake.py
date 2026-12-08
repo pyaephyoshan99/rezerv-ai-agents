@@ -4,8 +4,9 @@
 - More files than ``risk.max_files_changed`` -> ``split``.
 - Otherwise -> ``proceed``. (A model-based decision for tasks no rule covers comes in a later milestone.)
 
-``assess_task`` runs before planning on paths mentioned in the task text. ``assess_plan`` runs the same rules
-again on the approved plan's file list, which is the first reliable list of files in M3.
+``assess_task`` runs before planning on paths mentioned in the task text. ``assess_context`` (M9) runs the
+manual-only rule on the files the Context agent found. ``assess_plan`` runs the rules again on the plan's file
+list.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from collections.abc import Iterable
 
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig
-from rezerv_agents.domain.results import IntakeResult
+from rezerv_agents.domain.results import ContextPackage, IntakeResult
 from rezerv_agents.domain.task import Task
 from rezerv_agents.policy import matches_deny
 
@@ -64,6 +65,15 @@ def _assess(paths: Iterable[str], config: RepoConfig, task: Task, source: str) -
 
 def assess_task(task: Task, config: RepoConfig) -> IntakeResult:
     return _assess(paths_in_text(f"{task.title}\n{task.description}"), config, task, "the task text")
+
+
+def assess_context(package: ContextPackage, task: Task, config: RepoConfig) -> IntakeResult:
+    """M9: the manual-only rule on the files the Context agent found. Only ``manual_only`` stops a run here:
+    relevant files are files to read, not a count of files to change, so the size rule waits for the plan."""
+    result = _assess([f.path for f in package.relevant_files], config, task, "the context step")
+    if result.decision == "split":
+        return result.model_copy(update={"decision": "proceed", "risk": "low", "reasons": []})
+    return result
 
 
 def assess_plan(plan: Plan, task: Task, config: RepoConfig) -> IntakeResult:

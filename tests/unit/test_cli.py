@@ -131,7 +131,10 @@ def _run_ctx(tmp_path: Path, script: list[object], tests: list[object], database
     fake = FakeRuntime(script)  # type: ignore[arg-type]
     checks = ScriptedChecks(tests=tests)  # type: ignore[arg-type]
     return AppContext(
-        settings=settings, runtime_factory=lambda s: fake, checks_factory=lambda w, c, s: checks
+        settings=settings,
+        runtime_factory=lambda s: fake,
+        checks_factory=lambda w, c, s: checks,
+        knowledge_factory=lambda s, e: None,  # the context stage has its own tests (test_context_stage.py)
     )
 
 

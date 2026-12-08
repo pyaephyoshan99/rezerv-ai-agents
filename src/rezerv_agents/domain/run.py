@@ -15,6 +15,9 @@ from rezerv_agents.statemachine import RunState
 StageName = Literal[
     "intake",
     "baseline",
+    "index",  # symbol index built or reused (M9)
+    "summaries",  # folder summaries written by the context model (M9)
+    "context",  # the Context agent's package (M9)
     "planning",
     "testing",
     "fail_first",
@@ -24,7 +27,7 @@ StageName = Literal[
     "publish",  # push + draft PR / PR update (M5)
     "fix_request",  # an `/agent fix` from the PR, with its instruction (M5)
 ]
-JobKind = Literal["intake", "plan", "test", "code", "review", "publish"]
+JobKind = Literal["intake", "context", "plan", "test", "code", "review", "publish"]
 StageStatus = Literal["ok", "failed"]
 Decision = Literal["approve", "revise", "stop"]
 

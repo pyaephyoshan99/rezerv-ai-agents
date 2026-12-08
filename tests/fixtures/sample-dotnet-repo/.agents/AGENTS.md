@@ -3,7 +3,12 @@
 A tiny .NET 8 solution used as the target repo in `rezerv-agents` tests. It stands in for `rezerv-backend`.
 
 ## Layout
-- `src/Rezerv.Sample/`: class library. `Reservations/ReservationWindow.cs` models a booked time window.
+- `src/Rezerv.Sample/`: class library, one folder per area:
+  - `Reservations/`: booking, moving and cancelling (`ReservationService`); `ReservationWindow` is a booked time window.
+  - `Venues/`: venues, opening hours and venue-local time.
+  - `Pricing/`: cover charge plus pricing rules (peak hours, large parties).
+  - `Guests/`, `Notifications/`, `Common/` (`Money`, `IClock`).
+  - `Payments/`: deposits. Changes here need a human.
 - `tests/Rezerv.Sample.Tests/`: xUnit tests, mirroring the `src` folder structure.
 
 ## Commands

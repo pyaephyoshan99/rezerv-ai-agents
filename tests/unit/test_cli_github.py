@@ -76,6 +76,7 @@ def test_run_on_a_github_repo_opens_a_draft_pr(
         settings=_settings(tmp_path, pg_url, remotes),
         runtime_factory=lambda s: fake,
         checks_factory=lambda w, c, s: checks,
+        knowledge_factory=lambda s, e: None,
         github_credentials=lambda s: GitHubCredentials("12345", private_key, SECRET),
         github_transport=httpx.MockTransport(fake_api.handler),
     )

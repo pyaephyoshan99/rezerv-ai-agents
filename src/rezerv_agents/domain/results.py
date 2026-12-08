@@ -1,4 +1,7 @@
-"""Agent outputs from BUILD_SPEC.md section 6.3 (shapes are normative): Intake, Tester, Coder, Reviewer."""
+"""Agent outputs from BUILD_SPEC.md section 6.3 (shapes are normative).
+
+Intake, Context, Tester, Coder and Reviewer.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +25,28 @@ class IntakeResult(_Strict):
     reasons: list[Text] = Field(default_factory=list)
     estimated_files: int = Field(ge=0)
     task_type: TaskType
+
+
+class RelevantFile(_Strict):
+    path: Text
+    why: Text
+
+
+class ContextSymbol(_Strict):
+    name: Text
+    path: Text
+    line: int = Field(ge=1)
+
+
+class ContextPackage(_Strict):
+    """What the Context agent found for a task (M9). ``rules`` and ``similar_past_runs`` are filled by the
+    service, never by the model."""
+
+    relevant_files: list[RelevantFile] = Field(default_factory=list, max_length=40)
+    symbols: list[ContextSymbol] = Field(default_factory=list, max_length=60)
+    rules: list[str] = Field(default_factory=list)
+    similar_past_runs: list[str] = Field(default_factory=list)
+    notes: str = ""
 
 
 class TestAdded(_Strict):
