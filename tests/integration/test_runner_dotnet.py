@@ -65,7 +65,7 @@ async def test_tester_writes_test_runner_reports_failure(source_repo: Path, tmp_
     assert result.test_summary.failing_test_names == [
         "Rezerv.Sample.Tests.Reservations.MidnightTests.Booking_crossing_midnight_is_accepted"
     ]
-    assert result.test_summary.passed == 4
+    assert result.test_summary.passed == 14  # the sample repo's own tests
     assert "End must be after start" in result.output
     assert str(ws.path) not in result.output
 

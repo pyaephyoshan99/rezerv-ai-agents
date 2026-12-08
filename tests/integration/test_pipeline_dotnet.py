@@ -103,11 +103,12 @@ async def test_repo_check_runner_on_the_base_branch(ws: Workspace) -> None:
     assert (await checks.build()).ok
     report = await checks.tests()
     assert report.ok
-    assert len(report.results) == 4
+    assert len(report.results) == 14
     assert {r.outcome for r in report.results} == {"passed"}
-    assert all(
-        r.name.startswith("Rezerv.Sample.Tests.Reservations.ReservationWindowTests.") for r in report.results
-    )
+    assert all(r.name.startswith("Rezerv.Sample.Tests.") for r in report.results)
+    assert "Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Overlapping_windows_overlap" in {
+        r.name for r in report.results
+    }
     assert not (ws.path / RESULTS_DIR).exists()  # TRX files are cleaned up
     assert (await checks.static_checks()).ok
 
@@ -133,7 +134,7 @@ async def test_real_fail_first_rejects_a_passing_test_then_accepts_the_retry(env
     coder_input = next(c for c in fake.calls if c.role is AgentRole.CODER).task_input
     assert "System.ArgumentException : End must be after start." in coder_input  # real failure output
     reviewer_input = fake.calls[-1].task_input
-    assert "Tests: 5 tests: 5 passed, 0 failed, 0 skipped" in reviewer_input
+    assert "Tests: 15 tests: 15 passed, 0 failed, 0 skipped" in reviewer_input
     assert "Static checks: passed" in reviewer_input
 
     assert git_log(report.ws) == [

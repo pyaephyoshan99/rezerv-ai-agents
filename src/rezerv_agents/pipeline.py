@@ -39,7 +39,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from rezerv_agents.agents.coder import run_coder
-from rezerv_agents.agents.intake import assess_plan, assess_task
+from rezerv_agents.agents.context import areas_for_package, complete_package, run_context
+from rezerv_agents.agents.intake import assess_context, assess_plan, assess_task
 from rezerv_agents.agents.planner import run_planner
 from rezerv_agents.agents.reviewer import run_reviewer
 from rezerv_agents.agents.tester import run_tester
@@ -59,13 +60,17 @@ from rezerv_agents.config import AgentRole, Settings
 from rezerv_agents.db.store import Change, NewStageResult, RunStore
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, load_repo_config
-from rezerv_agents.domain.results import CodeResult, Review, ReviewIssue, TestResult
+from rezerv_agents.domain.results import CodeResult, ContextPackage, Review, ReviewIssue, TestResult
 from rezerv_agents.domain.run import Job, JobKind, Run, StageName, StageResult
 from rezerv_agents.gateway.store import GatewayStore
 from rezerv_agents.integrations.github import GitHubError, PullRequest, clone_url
+from rezerv_agents.knowledge.base import KnowledgeBase
+from rezerv_agents.knowledge.index import KnowledgeError, install_index, read_index
+from rezerv_agents.knowledge.summaries import ensure_summaries, folder_of, render_overview
 from rezerv_agents.logs import get_logger
-from rezerv_agents.policy import build_write_policy
+from rezerv_agents.policy import build_write_policy, matches_deny
 from rezerv_agents.reporting import pr_title, render_fix_comment, render_pr_body
+from rezerv_agents.rules import load_rules
 from rezerv_agents.runtime.base import (
     AgentResult,
     AgentRuntime,
@@ -94,6 +99,7 @@ ChecksFactory = Callable[[Path, RepoConfig, Settings], CheckRunner]
 
 JOB_STAGE: dict[JobKind, StageName] = {
     "intake": "intake",
+    "context": "context",
     "plan": "planning",
     "test": "testing",
     "code": "coding",
@@ -103,6 +109,7 @@ JOB_STAGE: dict[JobKind, StageName] = {
 
 EXPECTED_STATE: dict[JobKind, RunState] = {
     "intake": RunState.RECEIVED,
+    "context": RunState.CONTEXT,
     "plan": RunState.PLANNING,
     "test": RunState.APPROVED,
     "code": RunState.CODING,
@@ -153,6 +160,7 @@ class Services:
     notify: Notifier = _ignore
     gateway: GatewayAccess | None = None
     github: GitHubApi | None = None  # required for runs on a GitHub repo (section 8.2)
+    knowledge: KnowledgeBase | None = None  # M9: None turns the context stage off
 
 
 class StopRun(Exception):  # noqa: N818 - control flow, not an error
@@ -383,19 +391,140 @@ async def handle_intake(ctx: JobContext) -> Change:
     ctx.record("baseline", verdict.ok, summary, started=started, ground_truth={"report": report.model_dump()})
     if not verdict.ok:
         raise StopRun(RunState.NEEDS_HUMAN, f"base branch is not green: {verdict.reason}")
+    if ctx.services.knowledge is None:
+        return Change(
+            transitions=[
+                (RunState.CONTEXT, "intake passed; base branch is green"),
+                (RunState.PLANNING, "context step is off (knowledge layer disabled)"),
+            ],
+            next_job=("plan", {}),
+        )
     return Change(
-        transitions=[
-            (RunState.CONTEXT, "intake passed; base branch is green"),
-            (RunState.PLANNING, "context step not built yet (M9)"),
-        ],
-        next_job=("plan", {}),
+        transitions=[(RunState.CONTEXT, "intake passed; base branch is green")], next_job=("context", {})
     )
+
+
+async def handle_context(ctx: JobContext) -> Change:
+    """M9: symbol index, folder summaries, then the Context agent's package and the manual-only check.
+
+    If the index cannot be built (no .NET SDK, indexer error), the run goes on to planning without context, as
+    before M9: the knowledge layer saves tokens but is not required for correctness.
+    """
+    knowledge = ctx.services.knowledge
+    if knowledge is None:  # turned off after the job was queued
+        return Change(transitions=[(RunState.PLANNING, "context step is off")], next_job=("plan", {}))
+    run, workspace, config = ctx.run, ctx.workspace, ctx.repo_config
+    settings = ctx.services.settings
+    started = time.monotonic()
+    try:
+        index_file = await knowledge.index_file(repo=run.repo, root=workspace.path, sha=workspace.base_sha)
+        install_index(workspace.path, index_file)
+        index = read_index(index_file, max_bytes=settings.knowledge.max_index_bytes)
+    except KnowledgeError as exc:
+        ctx.record("index", False, f"no symbol index: {exc}", started=started)
+        return Change(
+            transitions=[(RunState.PLANNING, "context step skipped: no symbol index")], next_job=("plan", {})
+        )
+    ctx.record(
+        "index",
+        True,
+        f"{len(index.files)} files, {len(index.symbols)} symbols",
+        started=started,
+        output={"files": len(index.files), "symbols": len(index.symbols), "sha": workspace.base_sha},
+    )
+
+    blocked = build_write_policy(AgentRole.CONTEXT, workspace.path, config).blocked
+
+    def visible(path: str) -> bool:
+        return matches_deny(path, blocked) is None
+
+    runtime = await ctx.agent_runtime()
+    started = time.monotonic()
+    outcome = await ensure_summaries(
+        repo=run.repo,
+        index=index,
+        cache=knowledge,
+        runtime=runtime,
+        settings=settings,
+        workspace=workspace.path,
+        repo_config=config,
+        visible=visible,
+        remaining_usd=ctx.budget().max_cost_usd,
+    )
+    for number, summary_result in enumerate(outcome.results, start=1):
+        ctx.record(
+            "summaries",
+            True,
+            f"{len(summary_result.output.summaries)} folders summarised",
+            attempt=number,
+            started=started,
+            result=summary_result,
+        )
+    max_chars = settings.knowledge.max_overview_chars
+    overview = render_overview(index, outcome.summaries, visible, max_chars=max_chars)
+
+    started = time.monotonic()
+    budget = ctx.budget()
+    result = await run_context(
+        runtime=runtime,
+        settings=settings,
+        workspace=workspace.path,
+        repo_config=config,
+        task=run.task,
+        overview=overview,
+        budget=RunBudget(
+            max_turns=budget.max_turns,
+            max_cost_usd=min(budget.max_cost_usd, settings.knowledge.context_max_cost_usd),
+        ),
+    )
+    paths = [f.path for f in result.output.relevant_files]
+    package = complete_package(
+        result.output,
+        rules=load_rules(workspace.path, config, areas_for_package(result.output, run.task, config)),
+        similar=await ctx.store.similar_runs(run.repo, paths, exclude=run.id),
+    )
+    planner_overview = render_overview(
+        index,
+        outcome.summaries,
+        visible,
+        max_chars=max_chars,
+        focus=sorted({folder_of(p) for p in paths}),
+    )
+    ctx.record(
+        "context",
+        True,
+        f"{len(package.relevant_files)} relevant files, {len(package.symbols)} symbols",
+        started=started,
+        result=result,
+        output={
+            "package": package.model_dump(),
+            "overview": planner_overview,
+            "folders_without_summary": outcome.missing,
+        },
+    )
+    check = assess_context(package, run.task, config)
+    if check.decision != "proceed":
+        raise StopRun(
+            RunState.NEEDS_HUMAN, f"the context step found {check.decision}: {'; '.join(check.reasons)}"
+        )
+    return Change(transitions=[(RunState.PLANNING, "context ready")], next_job=("plan", {}))
+
+
+async def _context_for_planner(ctx: JobContext) -> tuple[ContextPackage | None, str | None]:
+    latest = await ctx.latest("context", ok=True)
+    if latest is None or not latest.output or "package" not in latest.output:
+        return None, None
+    overview = latest.output.get("overview")
+    return ContextPackage.model_validate(latest.output["package"]), overview if isinstance(
+        overview, str
+    ) else None
 
 
 async def handle_plan(ctx: JobContext) -> Change:
     run = ctx.run
     versions = await ctx.store.plans(run.id)
     previous = versions[-1] if versions else None
+    context, overview = await _context_for_planner(ctx)
     started = time.monotonic()
     result = await run_planner(
         runtime=await ctx.agent_runtime(),
@@ -406,6 +535,8 @@ async def handle_plan(ctx: JobContext) -> Change:
         feedback=previous.feedback if previous else None,
         previous_plan=previous.plan if previous else None,
         budget=ctx.budget(),
+        context=context,
+        overview=overview,
     )
     plan = result.output
     ctx.new_plan = plan
@@ -712,6 +843,7 @@ async def handle_publish(ctx: JobContext) -> Change:
 
 HANDLERS: dict[JobKind, Callable[[JobContext], Awaitable[Change]]] = {
     "intake": handle_intake,
+    "context": handle_context,
     "plan": handle_plan,
     "test": handle_test,
     "code": handle_code,

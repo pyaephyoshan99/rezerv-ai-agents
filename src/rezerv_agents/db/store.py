@@ -325,6 +325,36 @@ class RunStore:
             ).scalar_one()
             return float(total)
 
+    async def similar_runs(
+        self, repo: str, paths: Sequence[str], *, exclude: str, limit: int = 5, scan: int = 300
+    ) -> list[str]:
+        """Earlier runs on ``repo`` whose approved plan touched any of ``paths``, most overlap first (M9).
+
+        Only the newest ``scan`` approved plans are looked at; ties go to the most recent run.
+        """
+        wanted = set(paths)
+        if not wanted:
+            return []
+        async with self._sessions() as session:
+            rows = (
+                await session.execute(
+                    select(PlanRow.run_id, PlanRow.plan_json)
+                    .join(RunRow, RunRow.id == PlanRow.run_id)
+                    .where(RunRow.repo == repo, RunRow.id != exclude, PlanRow.approved_by.is_not(None))
+                    .order_by(PlanRow.approved_at.desc())
+                    .limit(scan)
+                )
+            ).all()
+        scores: dict[str, int] = {}
+        for run_id, plan_json in rows:
+            touched = {f.get("path") for f in plan_json.get("files", [])}
+            touched |= {p for step in plan_json.get("steps", []) for p in step.get("files", [])}
+            overlap = len(wanted & touched)
+            if overlap and run_id not in scores:
+                scores[run_id] = overlap
+        ranked = sorted(scores.items(), key=lambda item: -item[1])  # stable: recency breaks ties
+        return [run_id for run_id, _ in ranked[:limit]]
+
     async def plans(self, run_id: str) -> list[PlanVersion]:
         async with self._sessions() as session:
             rows = (

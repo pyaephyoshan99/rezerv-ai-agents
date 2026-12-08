@@ -14,8 +14,187 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M6: Asana integration | **Done, merged** (PR #9, 2026-12-08); sandbox test needs the Asana setup (`TODO(human)`) |
 | M7: Agent Console v1 | **Done, merged** (PR #10, 2026-12-08); SSO is `TODO(human)`, so localhost only |
 | M8a: Rule proposals, Console rules page, rules PRs | **Done, merged** (PR #11, 2026-12-08) |
-| M8b: Eval runner | **Built; awaiting human review** (branch `m8b-evals`); real eval tasks are `TODO(human)` |
-| M9 | Not started |
+| M8b: Eval runner | **Done, merged** (PR #12, 2026-12-08); real eval tasks are `TODO(human)` |
+| M9a: Knowledge layer, Context agent | **Built; awaiting human review** (branch `m9a-knowledge`); token measurement needs a real-model run |
+| M9b: Bug protocol (monitoring, watch job) | Not started (needs the monitoring tool, §17 item 9) |
+
+---
+
+## M9a: Knowledge layer and Context agent (2026-12-08)
+
+M9 is split in two (agreed in the plan):
+- **M9a** (this branch): the symbol index, folder summaries, lookup tools, the Context agent and the Intake
+  upgrade.
+- **M9b** (next): the bug protocol, which is the monitoring adapter, error evidence for the Planner,
+  incident-tagged tests and the 14-day watch job. It needs the monitoring tool (`TODO(human)`, §17 item 9).
+
+### What was built
+- **`tools/roslyn-indexer`**: a small .NET 8 console app using `Microsoft.CodeAnalysis.CSharp` 4.14.0 (the one
+  new dependency, approved).
+  - It parses every `.cs` file in the repo into one Roslyn compilation. The .NET runtime is the only
+    reference, and the SDK's implicit usings are added.
+  - It writes JSON: types and members, with signature, file, start/end line and first doc-summary line, plus
+    every place each one is referenced in the repo.
+  - It never loads the target's projects, restores its packages or runs its code. Calls into outside packages
+    are not resolved.
+  - `bin`, `obj`, `.git`, `TestResults` and symlinks are skipped. Files over 1 MB and more than 20,000 files
+    are not read.
+  - On the fixture it indexes 30 files and 110 symbols in under a second.
+- **`knowledge/index.py`**: the index models with strict validation (format version, hashes, kinds) and a size
+  cap.
+- **`knowledge/indexer.py`** runs the indexer:
+  - it builds the indexer once into `var/tools/roslyn-indexer` (and again when its sources change);
+  - it runs it as an argv list, with a timeout and only the allowlisted environment variables, so no
+    credentials;
+  - one index is cached per repo and commit SHA in `var/knowledge/<repo>/<sha>.json`.
+- **Incremental updates:** for a new commit, the newest cached index is reused if no `.cs` file changed;
+  otherwise the repo is parsed again.
+  - **This differs from the spec as agreed:** there is no per-file update, because Roslyn needs the whole
+    compilation to resolve references, and a full parse takes seconds.
+  - The index is built when the next run needs it, not on the merge webhook. The result is the same, and no
+    extra clone is needed.
+- **The run's copy of the index:** a run gets a copy at `.git/rezerv-knowledge/index.json` inside its
+  workspace.
+  - It is never in a diff or commit, and the worker needs no new plumbing.
+  - `.git/**` is always blocked, so agents can neither read nor change it directly.
+- **Lookup tools** (`runtime/tools.py`): `find_symbol`, `show_symbol` (just that member, with its doc comment)
+  and `find_references` (`path:line: code`).
+  - They are offered to every role that reads code (Context, Planner, Tester, Coder, Reviewer), and only when
+    the workspace has an index.
+  - Symbols and references in blocked files never show.
+  - `show_symbol` reads through the same read policy as `read_file`.
+  - It warns when the file changed since indexing, for example after the Coder's edits.
+- **Folder summaries** (`knowledge/summaries.py`, `prompts/folder_summary.md`, table `folder_summaries`,
+  migration 0007):
+  - one or two sentences per code folder, written by the context model (Haiku) from the folder's signatures
+    and doc summaries, not whole files, 15 folders per call;
+  - cached by a hash of the folder's own files, so only changed folders are summarised again;
+  - billed to the run that first needs them, at most 60 new summaries per run, and $0.10 per call.
+- **Context agent** (`agents/context.py`, `prompts/context.md`): Haiku, with read, search and lookup tools,
+  capped at $0.50 per run.
+  - It gets the repo overview (folder summaries) in its system prompt and returns a `ContextPackage`
+    (§6.3).
+  - Every relevant file must exist and be readable; otherwise the runtime retries once with the error.
+  - The **service** fills `rules` (rules for the areas of the task and of the relevant files) and
+    `similar_past_runs` (earlier runs on the repo whose approved plan touched the same files). The model
+    can't fill them; it is told to leave them empty and retried if it doesn't.
+- **Pipeline**: a new `context` job between Intake and Planning (`CONTEXT` state). It records three stages:
+  `index`, `summaries` (one per call) and `context` (the package, plus the overview for the Planner).
+  - If the index can't be built (no .NET SDK, indexer error), the run goes on to planning without context,
+    as before M9.
+  - `Services.knowledge = None` turns the stage off. `knowledge.enabled: false` does the same in
+    `run`/`serve`.
+- **Intake upgrade** (`assess_context`): the manual-only rule runs on the package's relevant files. A match
+  stops the run (`NEEDS_HUMAN`) before the Planner is called. The file-count rule still waits for the plan,
+  because relevant files are files to read.
+- **Planner**:
+  - its system prompt gets the folder overview instead of the full file list; folders with relevant files
+    also list their files;
+  - the package goes into its input in a `<context_package>` block, marked as hints from a cheaper model;
+  - it loads the rules for the relevant files' areas too;
+  - `prompts/planner.md` tells it to prefer the lookup tools.
+
+  A revised plan reuses the same package.
+- **`rezerv-agents index --repo <path>`** builds or reuses the index for the checked-out commit and prints
+  counts.
+- **`rezerv-agents show`** now prints input tokens per stage (uncached, cache reads and cache writes), for
+  the comparison below.
+- **Bigger fixture:** `tests/fixtures/sample-dotnet-repo` grew from 2 to 30 `.cs` files (venues, pricing,
+  guests, notifications, payments, a booking service; 14 tests), so the overview and lookups have something
+  to work on.
+  - `ReservationWindow` is unchanged, so the midnight-bug task still works.
+  - New areas: `venues` and `pricing`.
+  - `**/Payments/**` is now `manual_only`.
+
+### How to run
+```bash
+uv run rezerv-agents db upgrade                      # migration 0007 (folder_summaries)
+uv run rezerv-agents index --repo ../rezerv-backend  # build the index once (needs the .NET SDK); prints counts
+# runs and serve use the context stage automatically; to turn it off:
+REZERV_KNOWLEDGE__ENABLED=false uv run rezerv-agents serve
+```
+
+### "Done when" part 1 (token drop): needs a real-model run (`TODO(human)`)
+The milestone is done when the Planner's input tokens drop measurably compared with M3 on the same task. I
+could not measure this, because this session has no API key. **I also checked the plan's idea of a
+deterministic "smaller prompt" test, and it would be false:**
+- on the fixture, the Planner's starting prompt is about 2,000 characters **longer** with the knowledge layer
+  (9,166 vs 7,157), because the folder overview and the package outweigh a 45-line file list;
+- any saving has to come from the Planner exploring less (fewer `list_files`/`read_file` turns, each of which
+  re-sends the conversation). Only a real run shows that.
+
+To measure, after `db upgrade` and with your key exported:
+```bash
+rm -rf var/sample-repo && mkdir -p var
+rsync -a --exclude bin --exclude obj tests/fixtures/sample-dotnet-repo/ var/sample-repo/
+(cd var/sample-repo && git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@localhost commit -qm init)
+TASK=tests/fixtures/tasks/midnight-bug.md
+REZERV_KNOWLEDGE__ENABLED=false uv run rezerv-agents plan --repo var/sample-repo --task-file $TASK --type bug
+uv run rezerv-agents plan --repo var/sample-repo --task-file $TASK --type bug
+uv run rezerv-agents show R-xxxx   # compare "planning: … input tokens" (and context + summaries cost)
+```
+Both runs stop at the plan. The cost should be a few tens of cents; M4a's planning stage cost $0.08. The
+fixture is still small, so a clear drop may only show on `rezerv-backend`. Running it there once (two `plan`
+runs on the same task, without approving) is the real test.
+
+### Tests (1132 Python, all passing; no network, no Claude)
+- `test_knowledge.py`:
+  - index validation and refusals (version, unknown keys, bad hashes and lines, size cap);
+  - `install_index` needs `.git`, and a symlinked index is ignored;
+  - repo keys are safe, and the fingerprint matches the indexer's skip rules;
+  - indexer cache: reuse, reuse across commits when no `.cs` file changed, rebuild otherwise, refusal of
+    non-SHA cache names, no credentials in the indexer's environment;
+  - lookups and ranking;
+  - every tool: output, ambiguity, the stale-file warning, blocked files never shown, no index, argument
+    limits;
+  - agents can't read or write the index;
+  - the CLI factory.
+- `test_knowledge_summaries.py`:
+  - folders, hashes, a blocked folder left out, outlines without code bodies, delimited input;
+  - cached once, only changed folders summarised again, batches, the per-run cap, no budget means no calls;
+  - answers for the wrong folders and too-long summaries are refused;
+  - the overview (focus, truncation, blocked folders) and the DB store (no overwrite, per repo).
+- `test_context_stage.py` (pipeline with FakeRuntime and the recorded index):
+  - the Planner gets the overview, package and lookup tools;
+  - summaries are reused and past runs found on a second run;
+  - a Payments file stops the run before planning;
+  - no index means planning as before;
+  - a package naming a missing file is retried;
+  - the model can't fill rules or past runs;
+  - a revised plan reuses the package;
+  - the Context agent's cost cap applies.
+- `tests/integration/test_roslyn_indexer.py` (skipped without the .NET SDK):
+  - the real indexer's output equals the recorded `tests/fixtures/knowledge/sample-index.json`. If this fails
+    after a fixture change, re-record it with `rezerv-agents index` and copy the file;
+  - caching and re-indexing after a rename;
+  - a pipeline run with the real index and summaries table;
+  - the `index` command.
+- Updated:
+  - the dotnet integration tests' expected test counts (the fixture has 14 tests now);
+  - the CLI tests that script the pre-M9 flow pass `knowledge_factory=lambda s, e: None`;
+  - `show`'s expected output.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` (87 files) and pytest (1132, none skipped; dotnet installed)
+  all pass. `dotnet format --verify-no-changes` is clean on the indexer and the fixture.
+- `rezerv-agents index --repo tests/fixtures/sample-dotnet-repo`: 30 files, 110 symbols, 214 references.
+- Migration 0007 matches the models (`test_db_schema`).
+- Not done: a real-model run (above) and a run on `rezerv-backend`.
+
+### Assumptions and decisions (please review)
+- **The context stage is optional for correctness.** If the index fails, the run plans without context rather
+  than failing.
+- **Manual-only on relevant files stops the run.** A task that only needs to *read* payments code will stop
+  too. I chose the safe side; say if you want a softer rule (for example, only a warning in the plan).
+- **The index is built by the control service** (it needs the .NET SDK and NuGet access the first time),
+  not in the worker.
+- **The Tester, Coder and Reviewer get the lookup tools too.** After edits, line numbers can move; `show_symbol`
+  says so when a file changed.
+- **Summary and context costs count towards the run's budget**, under the `context` stage in `llm_calls`.
+
+### Open questions
+- M9b needs the monitoring tool and API access (§17 item 9): Application Insights, Sentry or something else?
+- Should a run without an index warn in the Console or Asana (today it is only a failed `index` stage)?
 
 ---
 

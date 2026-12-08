@@ -1,0 +1,2386 @@
+{
+ "version": 1,
+ "files": [
+  {
+   "path": "src/Rezerv.Sample/Common/IClock.cs",
+   "sha256": "8c06b87e2437732d6a8f6022396495c8416427a1e2222877536147435913f2bb"
+  },
+  {
+   "path": "src/Rezerv.Sample/Common/Money.cs",
+   "sha256": "9101d36455b4541970dc20535bd4cdd58d56bd97baed1d4e5be53f070a7aeaf5"
+  },
+  {
+   "path": "src/Rezerv.Sample/Common/SystemClock.cs",
+   "sha256": "ddc02f6379a3bec2ed1b5c720870e247bece88d876cf875428892fcc41c6bc07"
+  },
+  {
+   "path": "src/Rezerv.Sample/Guests/Guest.cs",
+   "sha256": "27879d46ce9e307435ddea8d86448969481643fa609ffea450505b31f39d99e4"
+  },
+  {
+   "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+   "sha256": "351c40ad135559e42068721e1db36cdca04b4c5ed1f0afc8078e2ee8e27a63e3"
+  },
+  {
+   "path": "src/Rezerv.Sample/Notifications/INotificationSender.cs",
+   "sha256": "d96c12cb465e80bc4a94b678ea99aacbfa90e01b5903d4435a24a1f547a50f88"
+  },
+  {
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "sha256": "a2a0416ecca199c8fc6ac7f805e76efc6fccf96e48635be34c036e2fb4252f44"
+  },
+  {
+   "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+   "sha256": "131ddf320fe1cc115a1a4580d8342804aecb964001bbe5f95e444364f5cafedd"
+  },
+  {
+   "path": "src/Rezerv.Sample/Pricing/IPricingRule.cs",
+   "sha256": "3e96aada86a057a7157def772bef6633d8e87bf074ade210431220e91673bbcc"
+  },
+  {
+   "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+   "sha256": "11bd9468018abf7cf18cdff30719fb1315de7df0d6a6b119e7d4ed642998f663"
+  },
+  {
+   "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+   "sha256": "7cde8beb0a870c30626d05dfa59038ad14e1c6b0e438a7d2d527efe9a37946e5"
+  },
+  {
+   "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+   "sha256": "ad9c0409e8ca3dc5ab088022d1042ad3f79d26164058fc91f98bca88aeb9da27"
+  },
+  {
+   "path": "src/Rezerv.Sample/Pricing/PriceQuote.cs",
+   "sha256": "4de649dc5feb55cb90b35068088dd629a5c0ea8ee20c308093c9f8006b4aa026"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/BookingException.cs",
+   "sha256": "0b462009fbe9949b373e71113143aa00864bf9b9091fd7ee8ed4b9cff6c295ec"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+   "sha256": "6a077a3d1fea0af2c92106f1ff901b41e858382ed4d318d369d82641e80f6cb0"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+   "sha256": "f8ec4246396ec461bdc710b50f686f503ec310c205fa0443018e1f589a80a330"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+   "sha256": "da603744252a9ce4ffb61623b22f1689bbddb527e31e3b3c200d0f3985be9cef"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "sha256": "cd80a90fb34e082c1cb24d79016f028572552e0230560e2935945b983a153f4b"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/ReservationStatus.cs",
+   "sha256": "2761529b655804ab6bf998dcaba1cdb9112c17b74e2af05876042cc51861da04"
+  },
+  {
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "sha256": "6d460a02efb76a0cec3da4d74f6979582aeefd36dd9d0e2b6d28e994957f766e"
+  },
+  {
+   "path": "src/Rezerv.Sample/Venues/IVenueRepository.cs",
+   "sha256": "57777bf6dc4f129dfc758583ac6601d44649b4af9391949d20abce145d952bdd"
+  },
+  {
+   "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+   "sha256": "b32f639b92db51496156e09360cb5755ba65c5a4f1babdc9b73166d11a3b3472"
+  },
+  {
+   "path": "src/Rezerv.Sample/Venues/OpeningHours.cs",
+   "sha256": "41fd87b483cbb8ce3c54e79a345c78265efe258b250f3f2e4ac9bad67233fbc9"
+  },
+  {
+   "path": "src/Rezerv.Sample/Venues/Venue.cs",
+   "sha256": "cabe9e1a4181e5d495dff73ded275a740a8fc8804a3a8e4b900289eff62d998d"
+  },
+  {
+   "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+   "sha256": "08a8fa0d4f18c4a7820f45cda48e6a13cba406c152adf7091a43c33f27d2dc3f"
+  },
+  {
+   "path": "tests/Rezerv.Sample.Tests/Common/MoneyTests.cs",
+   "sha256": "e44f7f6159d382b9c0c722e2ebcb72766b117796ff8dcd3d3e62092e8925be18"
+  },
+  {
+   "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+   "sha256": "a29c791dae1780dd01c825c4a0a1715f081664140ada50f6369aa2b7fdc1e409"
+  },
+  {
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "sha256": "db70c23a1e96b09263dbf0652e3d78ff2973a60b9015f1b1586264bfd6dda1c7"
+  },
+  {
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+   "sha256": "59e78e13407f736f790163a80dd68cfb946805006cd5d361465387fbd20f5ae4"
+  },
+  {
+   "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+   "sha256": "9d051e28303fd3103c5e3e9bba8182483034c623a4ae26e4e710ce84d011ff91"
+  }
+ ],
+ "symbols": [
+  {
+   "id": "T:Rezerv.Sample.Common.IClock",
+   "name": "IClock",
+   "qualified_name": "IClock",
+   "kind": "interface",
+   "signature": "IClock",
+   "container": "Rezerv.Sample.Common",
+   "path": "src/Rezerv.Sample/Common/IClock.cs",
+   "line": 6,
+   "end_line": 9,
+   "summary": "The current time. Inject it instead of reading DateTime.UtcNow, so tests can control time.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Common/SystemClock.cs",
+     "line": 3
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 10
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 12
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Common.IClock.UtcNow",
+   "name": "UtcNow",
+   "qualified_name": "IClock.UtcNow",
+   "kind": "property",
+   "signature": "IClock.UtcNow",
+   "container": "Rezerv.Sample.Common.IClock",
+   "path": "src/Rezerv.Sample/Common/IClock.cs",
+   "line": 8,
+   "end_line": 8,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 17
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Common.Money",
+   "name": "Money",
+   "qualified_name": "Money",
+   "kind": "record",
+   "signature": "Money",
+   "container": "Rezerv.Sample.Common",
+   "path": "src/Rezerv.Sample/Common/Money.cs",
+   "line": 6,
+   "end_line": 26,
+   "summary": "An amount in one currency. Amounts are rounded to two decimals, away from zero.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+     "line": 12
+    },
+    {
+     "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+     "line": 14
+    },
+    {
+     "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+     "line": 20
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/IPricingRule.cs",
+     "line": 13
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+     "line": 22
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+     "line": 24
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 11
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 14
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 22
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 26
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceQuote.cs",
+     "line": 8
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Common.Money.Zero(System.String)",
+   "name": "Zero",
+   "qualified_name": "Money.Zero",
+   "kind": "method",
+   "signature": "Money.Zero(string)",
+   "container": "Rezerv.Sample.Common.Money",
+   "path": "src/Rezerv.Sample/Common/Money.cs",
+   "line": 8,
+   "end_line": 8,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Common.Money.Add(Rezerv.Sample.Common.Money)",
+   "name": "Add",
+   "qualified_name": "Money.Add",
+   "kind": "method",
+   "signature": "Money.Add(Money)",
+   "container": "Rezerv.Sample.Common.Money",
+   "path": "src/Rezerv.Sample/Common/Money.cs",
+   "line": 10,
+   "end_line": 14,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Common/MoneyTests.cs",
+     "line": 16
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Common.Money.Multiply(System.Decimal)",
+   "name": "Multiply",
+   "qualified_name": "Money.Multiply",
+   "kind": "method",
+   "signature": "Money.Multiply(decimal)",
+   "container": "Rezerv.Sample.Common.Money",
+   "path": "src/Rezerv.Sample/Common/Money.cs",
+   "line": 16,
+   "end_line": 17,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+     "line": 21
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+     "line": 23
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+     "line": 27
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 22
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Common/MoneyTests.cs",
+     "line": 10
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Common.Money.EnsureSameCurrency(Rezerv.Sample.Common.Money)",
+   "name": "EnsureSameCurrency",
+   "qualified_name": "Money.EnsureSameCurrency",
+   "kind": "method",
+   "signature": "Money.EnsureSameCurrency(Money)",
+   "container": "Rezerv.Sample.Common.Money",
+   "path": "src/Rezerv.Sample/Common/Money.cs",
+   "line": 19,
+   "end_line": 25,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Common/Money.cs",
+     "line": 12
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Common.SystemClock",
+   "name": "SystemClock",
+   "qualified_name": "SystemClock",
+   "kind": "class",
+   "signature": "SystemClock",
+   "container": "Rezerv.Sample.Common",
+   "path": "src/Rezerv.Sample/Common/SystemClock.cs",
+   "line": 3,
+   "end_line": 6,
+   "references": []
+  },
+  {
+   "id": "P:Rezerv.Sample.Common.SystemClock.UtcNow",
+   "name": "UtcNow",
+   "qualified_name": "SystemClock.UtcNow",
+   "kind": "property",
+   "signature": "SystemClock.UtcNow",
+   "container": "Rezerv.Sample.Common.SystemClock",
+   "path": "src/Rezerv.Sample/Common/SystemClock.cs",
+   "line": 5,
+   "end_line": 5,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Guests.Guest",
+   "name": "Guest",
+   "qualified_name": "Guest",
+   "kind": "record",
+   "signature": "Guest",
+   "container": "Rezerv.Sample.Guests",
+   "path": "src/Rezerv.Sample/Guests/Guest.cs",
+   "line": 3,
+   "end_line": 3,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+     "line": 8
+    },
+    {
+     "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+     "line": 10
+    },
+    {
+     "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+     "line": 17
+    },
+    {
+     "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+     "line": 22
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Guests.GuestDirectory",
+   "name": "GuestDirectory",
+   "qualified_name": "GuestDirectory",
+   "kind": "class",
+   "signature": "GuestDirectory",
+   "container": "Rezerv.Sample.Guests",
+   "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+   "line": 6,
+   "end_line": 23,
+   "summary": "Guests by id. Emails are unique, compared case-insensitively.",
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Guests.GuestDirectory.Register(System.String,System.String,System.Boolean)",
+   "name": "Register",
+   "qualified_name": "GuestDirectory.Register",
+   "kind": "method",
+   "signature": "GuestDirectory.Register(string, string, bool)",
+   "container": "Rezerv.Sample.Guests.GuestDirectory",
+   "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+   "line": 10,
+   "end_line": 20,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Guests.GuestDirectory.Find(System.Guid)",
+   "name": "Find",
+   "qualified_name": "GuestDirectory.Find",
+   "kind": "method",
+   "signature": "GuestDirectory.Find(Guid)",
+   "container": "Rezerv.Sample.Guests.GuestDirectory",
+   "path": "src/Rezerv.Sample/Guests/GuestDirectory.cs",
+   "line": 22,
+   "end_line": 22,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Notifications.INotificationSender",
+   "name": "INotificationSender",
+   "qualified_name": "INotificationSender",
+   "kind": "interface",
+   "signature": "INotificationSender",
+   "container": "Rezerv.Sample.Notifications",
+   "path": "src/Rezerv.Sample/Notifications/INotificationSender.cs",
+   "line": 3,
+   "end_line": 6,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 10
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 12
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 11
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Notifications.INotificationSender.Send(System.Guid,System.String,System.String)",
+   "name": "Send",
+   "qualified_name": "INotificationSender.Send",
+   "kind": "method",
+   "signature": "INotificationSender.Send(Guid, string, string)",
+   "container": "Rezerv.Sample.Notifications.INotificationSender",
+   "path": "src/Rezerv.Sample/Notifications/INotificationSender.cs",
+   "line": 5,
+   "end_line": 5,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 18
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 21
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 24
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Notifications.ReservationNotifier",
+   "name": "ReservationNotifier",
+   "qualified_name": "ReservationNotifier",
+   "kind": "class",
+   "signature": "ReservationNotifier",
+   "container": "Rezerv.Sample.Notifications",
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "line": 8,
+   "end_line": 28,
+   "summary": "Tells guests about changes to their reservations.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 13
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 18
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Notifications.ReservationNotifier.#ctor(Rezerv.Sample.Notifications.INotificationSender)",
+   "name": "ReservationNotifier",
+   "qualified_name": "ReservationNotifier.ReservationNotifier",
+   "kind": "constructor",
+   "signature": "ReservationNotifier.ReservationNotifier(INotificationSender)",
+   "container": "Rezerv.Sample.Notifications.ReservationNotifier",
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "line": 12,
+   "end_line": 15,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 30
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Notifications.ReservationNotifier.Confirmed(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Confirmed",
+   "qualified_name": "ReservationNotifier.Confirmed",
+   "kind": "method",
+   "signature": "ReservationNotifier.Confirmed(Reservation)",
+   "container": "Rezerv.Sample.Notifications.ReservationNotifier",
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "line": 17,
+   "end_line": 18,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 44
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Notifications.ReservationNotifier.Rescheduled(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Rescheduled",
+   "qualified_name": "ReservationNotifier.Rescheduled",
+   "kind": "method",
+   "signature": "ReservationNotifier.Rescheduled(Reservation)",
+   "container": "Rezerv.Sample.Notifications.ReservationNotifier",
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "line": 20,
+   "end_line": 21,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 62
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Notifications.ReservationNotifier.Cancelled(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Cancelled",
+   "qualified_name": "ReservationNotifier.Cancelled",
+   "kind": "method",
+   "signature": "ReservationNotifier.Cancelled(Reservation)",
+   "container": "Rezerv.Sample.Notifications.ReservationNotifier",
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "line": 23,
+   "end_line": 24,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 71
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Notifications.ReservationNotifier.Describe(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Describe",
+   "qualified_name": "ReservationNotifier.Describe",
+   "kind": "method",
+   "signature": "ReservationNotifier.Describe(Reservation)",
+   "container": "Rezerv.Sample.Notifications.ReservationNotifier",
+   "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+   "line": 26,
+   "end_line": 27,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 18
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 21
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 24
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Payments.DepositPolicy",
+   "name": "DepositPolicy",
+   "qualified_name": "DepositPolicy",
+   "kind": "class",
+   "signature": "DepositPolicy",
+   "container": "Rezerv.Sample.Payments",
+   "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+   "line": 9,
+   "end_line": 22,
+   "summary": "Whether a reservation needs a deposit, and how much. Changes here need a human (see .agents/config.yaml).",
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Payments.DepositPolicy.#ctor(System.Int32,Rezerv.Sample.Common.Money)",
+   "name": "DepositPolicy",
+   "qualified_name": "DepositPolicy.DepositPolicy",
+   "kind": "constructor",
+   "signature": "DepositPolicy.DepositPolicy(int, Money)",
+   "container": "Rezerv.Sample.Payments.DepositPolicy",
+   "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+   "line": 14,
+   "end_line": 18,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Payments.DepositPolicy.DepositFor(Rezerv.Sample.Reservations.Reservation)",
+   "name": "DepositFor",
+   "qualified_name": "DepositPolicy.DepositFor",
+   "kind": "method",
+   "signature": "DepositPolicy.DepositFor(Reservation)",
+   "container": "Rezerv.Sample.Payments.DepositPolicy",
+   "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+   "line": 20,
+   "end_line": 21,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Pricing.IPricingRule",
+   "name": "IPricingRule",
+   "qualified_name": "IPricingRule",
+   "kind": "interface",
+   "signature": "IPricingRule",
+   "container": "Rezerv.Sample.Pricing",
+   "path": "src/Rezerv.Sample/Pricing/IPricingRule.cs",
+   "line": 9,
+   "end_line": 14,
+   "summary": "Adjusts a running price. Rules run in the order they are registered.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+     "line": 9
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+     "line": 9
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 12
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 14
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 24
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 22
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 32
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Pricing.IPricingRule.Name",
+   "name": "Name",
+   "qualified_name": "IPricingRule.Name",
+   "kind": "property",
+   "signature": "IPricingRule.Name",
+   "container": "Rezerv.Sample.Pricing.IPricingRule",
+   "path": "src/Rezerv.Sample/Pricing/IPricingRule.cs",
+   "line": 11,
+   "end_line": 11,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 29
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.IPricingRule.Apply(Rezerv.Sample.Common.Money,Rezerv.Sample.Reservations.Reservation)",
+   "name": "Apply",
+   "qualified_name": "IPricingRule.Apply",
+   "kind": "method",
+   "signature": "IPricingRule.Apply(Money, Reservation)",
+   "container": "Rezerv.Sample.Pricing.IPricingRule",
+   "path": "src/Rezerv.Sample/Pricing/IPricingRule.cs",
+   "line": 13,
+   "end_line": 13,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 26
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Pricing.PartySizeDiscount",
+   "name": "PartySizeDiscount",
+   "qualified_name": "PartySizeDiscount",
+   "kind": "class",
+   "signature": "PartySizeDiscount",
+   "container": "Rezerv.Sample.Pricing",
+   "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+   "line": 9,
+   "end_line": 24,
+   "summary": "Takes a percentage off for large parties.",
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.PartySizeDiscount.#ctor(System.Int32,System.Decimal)",
+   "name": "PartySizeDiscount",
+   "qualified_name": "PartySizeDiscount.PartySizeDiscount",
+   "kind": "constructor",
+   "signature": "PartySizeDiscount.PartySizeDiscount(int, decimal)",
+   "container": "Rezerv.Sample.Pricing.PartySizeDiscount",
+   "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+   "line": 14,
+   "end_line": 18,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 32
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Pricing.PartySizeDiscount.Name",
+   "name": "Name",
+   "qualified_name": "PartySizeDiscount.Name",
+   "kind": "property",
+   "signature": "PartySizeDiscount.Name",
+   "container": "Rezerv.Sample.Pricing.PartySizeDiscount",
+   "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+   "line": 20,
+   "end_line": 20,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.PartySizeDiscount.Apply(Rezerv.Sample.Common.Money,Rezerv.Sample.Reservations.Reservation)",
+   "name": "Apply",
+   "qualified_name": "PartySizeDiscount.Apply",
+   "kind": "method",
+   "signature": "PartySizeDiscount.Apply(Money, Reservation)",
+   "container": "Rezerv.Sample.Pricing.PartySizeDiscount",
+   "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+   "line": 22,
+   "end_line": 23,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Pricing.PeakHourSurcharge",
+   "name": "PeakHourSurcharge",
+   "qualified_name": "PeakHourSurcharge",
+   "kind": "class",
+   "signature": "PeakHourSurcharge",
+   "container": "Rezerv.Sample.Pricing",
+   "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+   "line": 9,
+   "end_line": 29,
+   "summary": "Adds a percentage when the reservation starts within peak hours (venue-local time).",
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.PeakHourSurcharge.#ctor(System.TimeOnly,System.TimeOnly,System.Decimal)",
+   "name": "PeakHourSurcharge",
+   "qualified_name": "PeakHourSurcharge.PeakHourSurcharge",
+   "kind": "constructor",
+   "signature": "PeakHourSurcharge.PeakHourSurcharge(TimeOnly, TimeOnly, decimal)",
+   "container": "Rezerv.Sample.Pricing.PeakHourSurcharge",
+   "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+   "line": 15,
+   "end_line": 20,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 22
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Pricing.PeakHourSurcharge.Name",
+   "name": "Name",
+   "qualified_name": "PeakHourSurcharge.Name",
+   "kind": "property",
+   "signature": "PeakHourSurcharge.Name",
+   "container": "Rezerv.Sample.Pricing.PeakHourSurcharge",
+   "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+   "line": 22,
+   "end_line": 22,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.PeakHourSurcharge.Apply(Rezerv.Sample.Common.Money,Rezerv.Sample.Reservations.Reservation)",
+   "name": "Apply",
+   "qualified_name": "PeakHourSurcharge.Apply",
+   "kind": "method",
+   "signature": "PeakHourSurcharge.Apply(Money, Reservation)",
+   "container": "Rezerv.Sample.Pricing.PeakHourSurcharge",
+   "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+   "line": 24,
+   "end_line": 28,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Pricing.PriceCalculator",
+   "name": "PriceCalculator",
+   "qualified_name": "PriceCalculator",
+   "kind": "class",
+   "signature": "PriceCalculator",
+   "container": "Rezerv.Sample.Pricing",
+   "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+   "line": 9,
+   "end_line": 37,
+   "summary": "Prices a reservation: a cover charge per guest, then each pricing rule in order.",
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 20
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 31
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.PriceCalculator.#ctor(Rezerv.Sample.Common.Money,System.Collections.Generic.IReadOnlyList{Rezerv.Sample.Pricing.IPricingRule})",
+   "name": "PriceCalculator",
+   "qualified_name": "PriceCalculator.PriceCalculator",
+   "kind": "constructor",
+   "signature": "PriceCalculator.PriceCalculator(Money, IReadOnlyList<IPricingRule>)",
+   "container": "Rezerv.Sample.Pricing.PriceCalculator",
+   "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+   "line": 14,
+   "end_line": 18,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 20
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 31
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Pricing.PriceCalculator.Quote(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Quote",
+   "qualified_name": "PriceCalculator.Quote",
+   "kind": "method",
+   "signature": "PriceCalculator.Quote(Reservation)",
+   "container": "Rezerv.Sample.Pricing.PriceCalculator",
+   "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+   "line": 20,
+   "end_line": 36,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 24
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 25
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 34
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Pricing.PriceQuote",
+   "name": "PriceQuote",
+   "qualified_name": "PriceQuote",
+   "kind": "record",
+   "signature": "PriceQuote",
+   "container": "Rezerv.Sample.Pricing",
+   "path": "src/Rezerv.Sample/Pricing/PriceQuote.cs",
+   "line": 8,
+   "end_line": 8,
+   "summary": "The price of a reservation, with one line per rule that changed it.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 20
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.BookingException",
+   "name": "BookingException",
+   "qualified_name": "BookingException",
+   "kind": "class",
+   "signature": "BookingException",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/BookingException.cs",
+   "line": 6,
+   "end_line": 12,
+   "summary": "A booking request that cannot be accepted. The message is safe to show to the guest.",
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 50
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 60
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.BookingException.#ctor(System.String)",
+   "name": "BookingException",
+   "qualified_name": "BookingException.BookingException",
+   "kind": "constructor",
+   "signature": "BookingException.BookingException(string)",
+   "container": "Rezerv.Sample.Reservations.BookingException",
+   "path": "src/Rezerv.Sample/Reservations/BookingException.cs",
+   "line": 8,
+   "end_line": 11,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 27
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 30
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 35
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 50
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 51
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 54
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 68
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 83
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.IReservationRepository",
+   "name": "IReservationRepository",
+   "qualified_name": "IReservationRepository",
+   "kind": "interface",
+   "signature": "IReservationRepository",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+   "line": 3,
+   "end_line": 10,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+     "line": 3
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 12
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 17
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.IReservationRepository.Find(System.Guid)",
+   "name": "Find",
+   "qualified_name": "IReservationRepository.Find",
+   "kind": "method",
+   "signature": "IReservationRepository.Find(Guid)",
+   "container": "Rezerv.Sample.Reservations.IReservationRepository",
+   "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+   "line": 5,
+   "end_line": 5,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 50
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 68
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.IReservationRepository.ForVenueOn(System.Guid,System.DateOnly)",
+   "name": "ForVenueOn",
+   "qualified_name": "IReservationRepository.ForVenueOn",
+   "kind": "method",
+   "signature": "IReservationRepository.ForVenueOn(Guid, DateOnly)",
+   "container": "Rezerv.Sample.Reservations.IReservationRepository",
+   "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+   "line": 7,
+   "end_line": 7,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 78
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.IReservationRepository.Save(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Save",
+   "qualified_name": "IReservationRepository.Save",
+   "kind": "method",
+   "signature": "IReservationRepository.Save(Reservation)",
+   "container": "Rezerv.Sample.Reservations.IReservationRepository",
+   "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+   "line": 9,
+   "end_line": 9,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 43
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 61
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 70
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.InMemoryReservationRepository",
+   "name": "InMemoryReservationRepository",
+   "qualified_name": "InMemoryReservationRepository",
+   "kind": "class",
+   "signature": "InMemoryReservationRepository",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+   "line": 3,
+   "end_line": 15,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.InMemoryReservationRepository.Find(System.Guid)",
+   "name": "Find",
+   "qualified_name": "InMemoryReservationRepository.Find",
+   "kind": "method",
+   "signature": "InMemoryReservationRepository.Find(Guid)",
+   "container": "Rezerv.Sample.Reservations.InMemoryReservationRepository",
+   "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+   "line": 7,
+   "end_line": 7,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.InMemoryReservationRepository.ForVenueOn(System.Guid,System.DateOnly)",
+   "name": "ForVenueOn",
+   "qualified_name": "InMemoryReservationRepository.ForVenueOn",
+   "kind": "method",
+   "signature": "InMemoryReservationRepository.ForVenueOn(Guid, DateOnly)",
+   "container": "Rezerv.Sample.Reservations.InMemoryReservationRepository",
+   "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+   "line": 9,
+   "end_line": 12,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.InMemoryReservationRepository.Save(Rezerv.Sample.Reservations.Reservation)",
+   "name": "Save",
+   "qualified_name": "InMemoryReservationRepository.Save",
+   "kind": "method",
+   "signature": "InMemoryReservationRepository.Save(Reservation)",
+   "container": "Rezerv.Sample.Reservations.InMemoryReservationRepository",
+   "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+   "line": 14,
+   "end_line": 14,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.Reservation",
+   "name": "Reservation",
+   "qualified_name": "Reservation",
+   "kind": "record",
+   "signature": "Reservation",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+   "line": 6,
+   "end_line": 19,
+   "summary": "A guest's booking at a venue. The window is in venue-local time.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 17
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 20
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 23
+    },
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 26
+    },
+    {
+     "path": "src/Rezerv.Sample/Payments/DepositPolicy.cs",
+     "line": 20
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/IPricingRule.cs",
+     "line": 13
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PartySizeDiscount.cs",
+     "line": 22
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+     "line": 24
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PriceCalculator.cs",
+     "line": 20
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+     "line": 5
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+     "line": 7
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/IReservationRepository.cs",
+     "line": 9
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+     "line": 5
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+     "line": 7
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+     "line": 9
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+     "line": 14
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 25
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 41
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 48
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 50
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 60
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 66
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 68
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 69
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 9
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 39
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 68
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 71
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Reservations.Reservation.IsActive",
+   "name": "IsActive",
+   "qualified_name": "Reservation.IsActive",
+   "kind": "property",
+   "signature": "Reservation.IsActive",
+   "container": "Rezerv.Sample.Reservations.Reservation",
+   "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+   "line": 14,
+   "end_line": 14,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 79
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 73
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.Reservation.Cancel",
+   "name": "Cancel",
+   "qualified_name": "Reservation.Cancel",
+   "kind": "method",
+   "signature": "Reservation.Cancel()",
+   "container": "Rezerv.Sample.Reservations.Reservation",
+   "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+   "line": 16,
+   "end_line": 16,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 69
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.Reservation.MoveTo(Rezerv.Sample.Reservations.ReservationWindow)",
+   "name": "MoveTo",
+   "qualified_name": "Reservation.MoveTo",
+   "kind": "method",
+   "signature": "Reservation.MoveTo(ReservationWindow)",
+   "container": "Rezerv.Sample.Reservations.Reservation",
+   "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+   "line": 18,
+   "end_line": 18,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 60
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.ReservationService",
+   "name": "ReservationService",
+   "qualified_name": "ReservationService",
+   "kind": "class",
+   "signature": "ReservationService",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "line": 9,
+   "end_line": 86,
+   "summary": "Books, moves and cancels reservations. Checks opening hours and capacity, and notifies the guest.",
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 18
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 29
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationService.#ctor(Rezerv.Sample.Venues.IVenueRepository,Rezerv.Sample.Reservations.IReservationRepository,Rezerv.Sample.Notifications.ReservationNotifier)",
+   "name": "ReservationService",
+   "qualified_name": "ReservationService.ReservationService",
+   "kind": "constructor",
+   "signature": "ReservationService.ReservationService(IVenueRepository, IReservationRepository, ReservationNotifier)",
+   "container": "Rezerv.Sample.Reservations.ReservationService",
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "line": 15,
+   "end_line": 23,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 29
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationService.Book(System.Guid,System.Guid,System.DateOnly,System.TimeOnly,System.TimeOnly,System.Int32)",
+   "name": "Book",
+   "qualified_name": "ReservationService.Book",
+   "kind": "method",
+   "signature": "ReservationService.Book(Guid, Guid, DateOnly, TimeOnly, TimeOnly, int)",
+   "container": "Rezerv.Sample.Reservations.ReservationService",
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "line": 25,
+   "end_line": 46,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 39
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 51
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 58
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 61
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 68
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 71
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationService.Reschedule(System.Guid,System.DateOnly,System.TimeOnly,System.TimeOnly)",
+   "name": "Reschedule",
+   "qualified_name": "ReservationService.Reschedule",
+   "kind": "method",
+   "signature": "ReservationService.Reschedule(Guid, DateOnly, TimeOnly, TimeOnly)",
+   "container": "Rezerv.Sample.Reservations.ReservationService",
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "line": 48,
+   "end_line": 64,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationService.Cancel(System.Guid)",
+   "name": "Cancel",
+   "qualified_name": "ReservationService.Cancel",
+   "kind": "method",
+   "signature": "ReservationService.Cancel(Guid)",
+   "container": "Rezerv.Sample.Reservations.ReservationService",
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "line": 66,
+   "end_line": 73,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 69
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationService.EnsureCapacity(Rezerv.Sample.Venues.Venue,Rezerv.Sample.Reservations.ReservationWindow,System.Int32,System.Nullable{System.Guid})",
+   "name": "EnsureCapacity",
+   "qualified_name": "ReservationService.EnsureCapacity",
+   "kind": "method",
+   "signature": "ReservationService.EnsureCapacity(Venue, ReservationWindow, int, Guid?)",
+   "container": "Rezerv.Sample.Reservations.ReservationService",
+   "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+   "line": 75,
+   "end_line": 85,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 39
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 58
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.ReservationStatus",
+   "name": "ReservationStatus",
+   "qualified_name": "ReservationStatus",
+   "kind": "enum",
+   "signature": "ReservationStatus",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/ReservationStatus.cs",
+   "line": 3,
+   "end_line": 8,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 12
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 14
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 16
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 42
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 15
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 41
+    }
+   ]
+  },
+  {
+   "id": "F:Rezerv.Sample.Reservations.ReservationStatus.Confirmed",
+   "name": "Confirmed",
+   "qualified_name": "ReservationStatus.Confirmed",
+   "kind": "enum_member",
+   "signature": "ReservationStatus.Confirmed",
+   "container": "Rezerv.Sample.Reservations.ReservationStatus",
+   "path": "src/Rezerv.Sample/Reservations/ReservationStatus.cs",
+   "line": 5,
+   "end_line": 5,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 14
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 42
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 15
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 41
+    }
+   ]
+  },
+  {
+   "id": "F:Rezerv.Sample.Reservations.ReservationStatus.Cancelled",
+   "name": "Cancelled",
+   "qualified_name": "ReservationStatus.Cancelled",
+   "kind": "enum_member",
+   "signature": "ReservationStatus.Cancelled",
+   "container": "Rezerv.Sample.Reservations.ReservationStatus",
+   "path": "src/Rezerv.Sample/Reservations/ReservationStatus.cs",
+   "line": 6,
+   "end_line": 6,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 16
+    }
+   ]
+  },
+  {
+   "id": "F:Rezerv.Sample.Reservations.ReservationStatus.NoShow",
+   "name": "NoShow",
+   "qualified_name": "ReservationStatus.NoShow",
+   "kind": "enum_member",
+   "signature": "ReservationStatus.NoShow",
+   "container": "Rezerv.Sample.Reservations.ReservationStatus",
+   "path": "src/Rezerv.Sample/Reservations/ReservationStatus.cs",
+   "line": 7,
+   "end_line": 7,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Reservations.ReservationWindow",
+   "name": "ReservationWindow",
+   "qualified_name": "ReservationWindow",
+   "kind": "record",
+   "signature": "ReservationWindow",
+   "container": "Rezerv.Sample.Reservations",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 6,
+   "end_line": 42,
+   "summary": "A booked time window at a venue. Start is inclusive, End is exclusive.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 10
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/Reservation.cs",
+     "line": 18
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 38
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 57
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 75
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 13
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 12
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 13
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 22
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 23
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 38
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationWindow.#ctor(System.DateTime,System.DateTime)",
+   "name": "ReservationWindow",
+   "qualified_name": "ReservationWindow.ReservationWindow",
+   "kind": "constructor",
+   "signature": "ReservationWindow.ReservationWindow(DateTime, DateTime)",
+   "container": "Rezerv.Sample.Reservations.ReservationWindow",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 8,
+   "end_line": 17,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 30
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 32
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Reservations.ReservationWindow.Start",
+   "name": "Start",
+   "qualified_name": "ReservationWindow.Start",
+   "kind": "property",
+   "signature": "ReservationWindow.Start",
+   "container": "Rezerv.Sample.Reservations.ReservationWindow",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 19,
+   "end_line": 19,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 27
+    },
+    {
+     "path": "src/Rezerv.Sample/Pricing/PeakHourSurcharge.cs",
+     "line": 26
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/InMemoryReservationRepository.cs",
+     "line": 11
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 78
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 15
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 23
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 40
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Reservations.ReservationWindow.End",
+   "name": "End",
+   "qualified_name": "ReservationWindow.End",
+   "kind": "property",
+   "signature": "ReservationWindow.End",
+   "container": "Rezerv.Sample.Reservations.ReservationWindow",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 21,
+   "end_line": 21,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Notifications/ReservationNotifier.cs",
+     "line": 27
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 16
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 23
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+     "line": 40
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Reservations.ReservationWindow.Duration",
+   "name": "Duration",
+   "qualified_name": "ReservationWindow.Duration",
+   "kind": "property",
+   "signature": "ReservationWindow.Duration",
+   "container": "Rezerv.Sample.Reservations.ReservationWindow",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 23,
+   "end_line": 23,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 40
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationWindow.FromLocalTimes(System.DateOnly,System.TimeOnly,System.TimeOnly)",
+   "name": "FromLocalTimes",
+   "qualified_name": "ReservationWindow.FromLocalTimes",
+   "kind": "method",
+   "signature": "ReservationWindow.FromLocalTimes(DateOnly, TimeOnly, TimeOnly)",
+   "container": "Rezerv.Sample.Reservations.ReservationWindow",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 28,
+   "end_line": 31,
+   "summary": "Builds a window from a venue-local date and start/end times of day.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 38
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 57
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 13
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 12
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 13
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 22
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 23
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 38
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Reservations.ReservationWindow.Overlaps(Rezerv.Sample.Reservations.ReservationWindow)",
+   "name": "Overlaps",
+   "qualified_name": "ReservationWindow.Overlaps",
+   "kind": "method",
+   "signature": "ReservationWindow.Overlaps(ReservationWindow)",
+   "container": "Rezerv.Sample.Reservations.ReservationWindow",
+   "path": "src/Rezerv.Sample/Reservations/ReservationWindow.cs",
+   "line": 37,
+   "end_line": 41,
+   "summary": "True if the two windows share any moment in time. Touching windows (one ends when the other starts) do not overlap.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 79
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 15
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 16
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+     "line": 25
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Venues.IVenueRepository",
+   "name": "IVenueRepository",
+   "qualified_name": "IVenueRepository",
+   "kind": "interface",
+   "signature": "IVenueRepository",
+   "container": "Rezerv.Sample.Venues",
+   "path": "src/Rezerv.Sample/Venues/IVenueRepository.cs",
+   "line": 3,
+   "end_line": 8,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 11
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 16
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+     "line": 3
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.IVenueRepository.Find(System.Guid)",
+   "name": "Find",
+   "qualified_name": "IVenueRepository.Find",
+   "kind": "method",
+   "signature": "IVenueRepository.Find(Guid)",
+   "container": "Rezerv.Sample.Venues.IVenueRepository",
+   "path": "src/Rezerv.Sample/Venues/IVenueRepository.cs",
+   "line": 5,
+   "end_line": 5,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 27
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 51
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.IVenueRepository.Save(Rezerv.Sample.Venues.Venue)",
+   "name": "Save",
+   "qualified_name": "IVenueRepository.Save",
+   "kind": "method",
+   "signature": "IVenueRepository.Save(Venue)",
+   "container": "Rezerv.Sample.Venues.IVenueRepository",
+   "path": "src/Rezerv.Sample/Venues/IVenueRepository.cs",
+   "line": 7,
+   "end_line": 7,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Venues.InMemoryVenueRepository",
+   "name": "InMemoryVenueRepository",
+   "qualified_name": "InMemoryVenueRepository",
+   "kind": "class",
+   "signature": "InMemoryVenueRepository",
+   "container": "Rezerv.Sample.Venues",
+   "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+   "line": 3,
+   "end_line": 10,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 20
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.InMemoryVenueRepository.Find(System.Guid)",
+   "name": "Find",
+   "qualified_name": "InMemoryVenueRepository.Find",
+   "kind": "method",
+   "signature": "InMemoryVenueRepository.Find(Guid)",
+   "container": "Rezerv.Sample.Venues.InMemoryVenueRepository",
+   "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+   "line": 7,
+   "end_line": 7,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.InMemoryVenueRepository.Save(Rezerv.Sample.Venues.Venue)",
+   "name": "Save",
+   "qualified_name": "InMemoryVenueRepository.Save",
+   "kind": "method",
+   "signature": "InMemoryVenueRepository.Save(Venue)",
+   "container": "Rezerv.Sample.Venues.InMemoryVenueRepository",
+   "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+   "line": 9,
+   "end_line": 9,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 27
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Venues.OpeningHours",
+   "name": "OpeningHours",
+   "qualified_name": "OpeningHours",
+   "kind": "class",
+   "signature": "OpeningHours",
+   "container": "Rezerv.Sample.Venues",
+   "path": "src/Rezerv.Sample/Venues/OpeningHours.cs",
+   "line": 6,
+   "end_line": 30,
+   "summary": "Opening hours per day of the week, in venue-local time. A day without hours is closed.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Venues/Venue.cs",
+     "line": 6
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 12
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 20
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.OpeningHours.Set(System.DayOfWeek,System.TimeOnly,System.TimeOnly)",
+   "name": "Set",
+   "qualified_name": "OpeningHours.Set",
+   "kind": "method",
+   "signature": "OpeningHours.Set(DayOfWeek, TimeOnly, TimeOnly)",
+   "container": "Rezerv.Sample.Venues.OpeningHours",
+   "path": "src/Rezerv.Sample/Venues/OpeningHours.cs",
+   "line": 10,
+   "end_line": 14,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 26
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 12
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 20
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.OpeningHours.IsClosedOn(System.DayOfWeek)",
+   "name": "IsClosedOn",
+   "qualified_name": "OpeningHours.IsClosedOn",
+   "kind": "method",
+   "signature": "OpeningHours.IsClosedOn(DayOfWeek)",
+   "container": "Rezerv.Sample.Venues.OpeningHours",
+   "path": "src/Rezerv.Sample/Venues/OpeningHours.cs",
+   "line": 16,
+   "end_line": 16,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 22
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.OpeningHours.Covers(System.DateOnly,System.TimeOnly,System.TimeOnly)",
+   "name": "Covers",
+   "qualified_name": "OpeningHours.Covers",
+   "kind": "method",
+   "signature": "OpeningHours.Covers(DateOnly, TimeOnly, TimeOnly)",
+   "container": "Rezerv.Sample.Venues.OpeningHours",
+   "path": "src/Rezerv.Sample/Venues/OpeningHours.cs",
+   "line": 21,
+   "end_line": 29,
+   "summary": "True if the venue is open for the whole local window from start to end on the given date.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 33
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 52
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 14
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Venues.Venue",
+   "name": "Venue",
+   "qualified_name": "Venue",
+   "kind": "record",
+   "signature": "Venue",
+   "container": "Rezerv.Sample.Venues",
+   "path": "src/Rezerv.Sample/Venues/Venue.cs",
+   "line": 6,
+   "end_line": 9,
+   "summary": "A place guests can book. Times at a venue are always in its own time zone.",
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 27
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 51
+    },
+    {
+     "path": "src/Rezerv.Sample/Reservations/ReservationService.cs",
+     "line": 75
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/IVenueRepository.cs",
+     "line": 5
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/IVenueRepository.cs",
+     "line": 7
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+     "line": 5
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+     "line": 7
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/InMemoryVenueRepository.cs",
+     "line": 9
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 17
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 19
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 18
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 21
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Venues.Venue.TimeZone",
+   "name": "TimeZone",
+   "qualified_name": "Venue.TimeZone",
+   "kind": "property",
+   "signature": "Venue.TimeZone",
+   "container": "Rezerv.Sample.Venues.Venue",
+   "path": "src/Rezerv.Sample/Venues/Venue.cs",
+   "line": 8,
+   "end_line": 8,
+   "references": [
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 17
+    },
+    {
+     "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+     "line": 20
+    }
+   ]
+  },
+  {
+   "id": "T:Rezerv.Sample.Venues.VenueClock",
+   "name": "VenueClock",
+   "qualified_name": "VenueClock",
+   "kind": "class",
+   "signature": "VenueClock",
+   "container": "Rezerv.Sample.Venues",
+   "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+   "line": 8,
+   "end_line": 21,
+   "summary": "Converts between UTC and a venue's local time.",
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.VenueClock.#ctor(Rezerv.Sample.Common.IClock)",
+   "name": "VenueClock",
+   "qualified_name": "VenueClock.VenueClock",
+   "kind": "constructor",
+   "signature": "VenueClock.VenueClock(IClock)",
+   "container": "Rezerv.Sample.Venues.VenueClock",
+   "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+   "line": 12,
+   "end_line": 15,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.VenueClock.LocalNow(Rezerv.Sample.Venues.Venue)",
+   "name": "LocalNow",
+   "qualified_name": "VenueClock.LocalNow",
+   "kind": "method",
+   "signature": "VenueClock.LocalNow(Venue)",
+   "container": "Rezerv.Sample.Venues.VenueClock",
+   "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+   "line": 17,
+   "end_line": 17,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Venues.VenueClock.ToUtc(Rezerv.Sample.Venues.Venue,System.DateTime)",
+   "name": "ToUtc",
+   "qualified_name": "VenueClock.ToUtc",
+   "kind": "method",
+   "signature": "VenueClock.ToUtc(Venue, DateTime)",
+   "container": "Rezerv.Sample.Venues.VenueClock",
+   "path": "src/Rezerv.Sample/Venues/VenueClock.cs",
+   "line": 19,
+   "end_line": 20,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Tests.Common.MoneyTests",
+   "name": "MoneyTests",
+   "qualified_name": "MoneyTests",
+   "kind": "class",
+   "signature": "MoneyTests",
+   "container": "Rezerv.Sample.Tests.Common",
+   "path": "tests/Rezerv.Sample.Tests/Common/MoneyTests.cs",
+   "line": 5,
+   "end_line": 18,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Common.MoneyTests.Multiply_rounds_half_away_from_zero",
+   "name": "Multiply_rounds_half_away_from_zero",
+   "qualified_name": "MoneyTests.Multiply_rounds_half_away_from_zero",
+   "kind": "method",
+   "signature": "MoneyTests.Multiply_rounds_half_away_from_zero()",
+   "container": "Rezerv.Sample.Tests.Common.MoneyTests",
+   "path": "tests/Rezerv.Sample.Tests/Common/MoneyTests.cs",
+   "line": 7,
+   "end_line": 11,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Common.MoneyTests.Adding_different_currencies_is_refused",
+   "name": "Adding_different_currencies_is_refused",
+   "qualified_name": "MoneyTests.Adding_different_currencies_is_refused",
+   "kind": "method",
+   "signature": "MoneyTests.Adding_different_currencies_is_refused()",
+   "container": "Rezerv.Sample.Tests.Common.MoneyTests",
+   "path": "tests/Rezerv.Sample.Tests/Common/MoneyTests.cs",
+   "line": 13,
+   "end_line": 17,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Tests.Pricing.PriceCalculatorTests",
+   "name": "PriceCalculatorTests",
+   "qualified_name": "PriceCalculatorTests",
+   "kind": "class",
+   "signature": "PriceCalculatorTests",
+   "container": "Rezerv.Sample.Tests.Pricing",
+   "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+   "line": 7,
+   "end_line": 36,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Pricing.PriceCalculatorTests.At(System.Int32,System.Int32)",
+   "name": "At",
+   "qualified_name": "PriceCalculatorTests.At",
+   "kind": "method",
+   "signature": "PriceCalculatorTests.At(int, int)",
+   "container": "Rezerv.Sample.Tests.Pricing.PriceCalculatorTests",
+   "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+   "line": 9,
+   "end_line": 15,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 24
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 25
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+     "line": 34
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Pricing.PriceCalculatorTests.Peak_hours_add_a_surcharge",
+   "name": "Peak_hours_add_a_surcharge",
+   "qualified_name": "PriceCalculatorTests.Peak_hours_add_a_surcharge",
+   "kind": "method",
+   "signature": "PriceCalculatorTests.Peak_hours_add_a_surcharge()",
+   "container": "Rezerv.Sample.Tests.Pricing.PriceCalculatorTests",
+   "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+   "line": 17,
+   "end_line": 26,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Pricing.PriceCalculatorTests.Large_parties_get_a_discount",
+   "name": "Large_parties_get_a_discount",
+   "qualified_name": "PriceCalculatorTests.Large_parties_get_a_discount",
+   "kind": "method",
+   "signature": "PriceCalculatorTests.Large_parties_get_a_discount()",
+   "container": "Rezerv.Sample.Tests.Pricing.PriceCalculatorTests",
+   "path": "tests/Rezerv.Sample.Tests/Pricing/PriceCalculatorTests.cs",
+   "line": 28,
+   "end_line": 35,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "name": "ReservationServiceTests",
+   "qualified_name": "ReservationServiceTests",
+   "kind": "class",
+   "signature": "ReservationServiceTests",
+   "container": "Rezerv.Sample.Tests.Reservations",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 7,
+   "end_line": 75,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.RecordingSender",
+   "name": "RecordingSender",
+   "qualified_name": "ReservationServiceTests.RecordingSender",
+   "kind": "class",
+   "signature": "ReservationServiceTests.RecordingSender",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 11,
+   "end_line": 16,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 18
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 28
+    }
+   ]
+  },
+  {
+   "id": "P:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.RecordingSender.Subjects",
+   "name": "Subjects",
+   "qualified_name": "ReservationServiceTests.RecordingSender.Subjects",
+   "kind": "property",
+   "signature": "ReservationServiceTests.RecordingSender.Subjects",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests.RecordingSender",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 13,
+   "end_line": 13,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 15
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 42
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.RecordingSender.Send(System.Guid,System.String,System.String)",
+   "name": "Send",
+   "qualified_name": "ReservationServiceTests.RecordingSender.Send",
+   "kind": "method",
+   "signature": "ReservationServiceTests.RecordingSender.Send(Guid, string, string)",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests.RecordingSender",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 15,
+   "end_line": 15,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.Setup(System.Int32)",
+   "name": "Setup",
+   "qualified_name": "ReservationServiceTests.Setup",
+   "kind": "method",
+   "signature": "ReservationServiceTests.Setup(int)",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 18,
+   "end_line": 32,
+   "references": [
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 37
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 48
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 57
+    },
+    {
+     "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+     "line": 67
+    }
+   ]
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.Booking_confirms_and_notifies_the_guest",
+   "name": "Booking_confirms_and_notifies_the_guest",
+   "qualified_name": "ReservationServiceTests.Booking_confirms_and_notifies_the_guest",
+   "kind": "method",
+   "signature": "ReservationServiceTests.Booking_confirms_and_notifies_the_guest()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 34,
+   "end_line": 43,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.Booking_outside_opening_hours_is_refused",
+   "name": "Booking_outside_opening_hours_is_refused",
+   "qualified_name": "ReservationServiceTests.Booking_outside_opening_hours_is_refused",
+   "kind": "method",
+   "signature": "ReservationServiceTests.Booking_outside_opening_hours_is_refused()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 45,
+   "end_line": 52,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.Booking_beyond_capacity_is_refused",
+   "name": "Booking_beyond_capacity_is_refused",
+   "qualified_name": "ReservationServiceTests.Booking_beyond_capacity_is_refused",
+   "kind": "method",
+   "signature": "ReservationServiceTests.Booking_beyond_capacity_is_refused()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 54,
+   "end_line": 62,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationServiceTests.Cancelled_reservations_free_their_seats",
+   "name": "Cancelled_reservations_free_their_seats",
+   "qualified_name": "ReservationServiceTests.Cancelled_reservations_free_their_seats",
+   "kind": "method",
+   "signature": "ReservationServiceTests.Cancelled_reservations_free_their_seats()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationServiceTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationServiceTests.cs",
+   "line": 64,
+   "end_line": 74,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Tests.Reservations.ReservationWindowTests",
+   "name": "ReservationWindowTests",
+   "qualified_name": "ReservationWindowTests",
+   "kind": "class",
+   "signature": "ReservationWindowTests",
+   "container": "Rezerv.Sample.Tests.Reservations",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+   "line": 5,
+   "end_line": 42,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Overlapping_windows_overlap",
+   "name": "Overlapping_windows_overlap",
+   "qualified_name": "ReservationWindowTests.Overlapping_windows_overlap",
+   "kind": "method",
+   "signature": "ReservationWindowTests.Overlapping_windows_overlap()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationWindowTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+   "line": 9,
+   "end_line": 17,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Touching_windows_do_not_overlap",
+   "name": "Touching_windows_do_not_overlap",
+   "qualified_name": "ReservationWindowTests.Touching_windows_do_not_overlap",
+   "kind": "method",
+   "signature": "ReservationWindowTests.Touching_windows_do_not_overlap()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationWindowTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+   "line": 19,
+   "end_line": 26,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationWindowTests.End_before_start_is_rejected",
+   "name": "End_before_start_is_rejected",
+   "qualified_name": "ReservationWindowTests.End_before_start_is_rejected",
+   "kind": "method",
+   "signature": "ReservationWindowTests.End_before_start_is_rejected()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationWindowTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+   "line": 28,
+   "end_line": 33,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Reservations.ReservationWindowTests.Duration_is_end_minus_start",
+   "name": "Duration_is_end_minus_start",
+   "qualified_name": "ReservationWindowTests.Duration_is_end_minus_start",
+   "kind": "method",
+   "signature": "ReservationWindowTests.Duration_is_end_minus_start()",
+   "container": "Rezerv.Sample.Tests.Reservations.ReservationWindowTests",
+   "path": "tests/Rezerv.Sample.Tests/Reservations/ReservationWindowTests.cs",
+   "line": 35,
+   "end_line": 41,
+   "references": []
+  },
+  {
+   "id": "T:Rezerv.Sample.Tests.Venues.OpeningHoursTests",
+   "name": "OpeningHoursTests",
+   "qualified_name": "OpeningHoursTests",
+   "kind": "class",
+   "signature": "OpeningHoursTests",
+   "container": "Rezerv.Sample.Tests.Venues",
+   "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+   "line": 5,
+   "end_line": 25,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Venues.OpeningHoursTests.A_window_inside_the_hours_is_covered",
+   "name": "A_window_inside_the_hours_is_covered",
+   "qualified_name": "OpeningHoursTests.A_window_inside_the_hours_is_covered",
+   "kind": "method",
+   "signature": "OpeningHoursTests.A_window_inside_the_hours_is_covered()",
+   "container": "Rezerv.Sample.Tests.Venues.OpeningHoursTests",
+   "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+   "line": 9,
+   "end_line": 15,
+   "references": []
+  },
+  {
+   "id": "M:Rezerv.Sample.Tests.Venues.OpeningHoursTests.A_closed_day_covers_nothing",
+   "name": "A_closed_day_covers_nothing",
+   "qualified_name": "OpeningHoursTests.A_closed_day_covers_nothing",
+   "kind": "method",
+   "signature": "OpeningHoursTests.A_closed_day_covers_nothing()",
+   "container": "Rezerv.Sample.Tests.Venues.OpeningHoursTests",
+   "path": "tests/Rezerv.Sample.Tests/Venues/OpeningHoursTests.cs",
+   "line": 17,
+   "end_line": 24,
+   "references": []
+  }
+ ]
+}

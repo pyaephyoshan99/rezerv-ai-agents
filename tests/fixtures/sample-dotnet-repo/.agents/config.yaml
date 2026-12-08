@@ -12,7 +12,7 @@ paths:
   coder_cannot_write: ["tests/**", "**/*.Tests/**"]
   blocked: []
 risk:
-  manual_only: ["src/Payments/**", "src/Auth/**", "**/Migrations/**"]
+  manual_only: ["src/Payments/**", "src/Auth/**", "**/Payments/**", "**/Migrations/**"]
   max_files_changed: 15
 budget:
   max_cost_usd_per_run: 8
@@ -20,3 +20,5 @@ budget:
   max_turns_per_agent: 40
 areas:
   reservations: ["src/Rezerv.Sample/Reservations/**", "tests/Rezerv.Sample.Tests/Reservations/**"]
+  venues: ["src/Rezerv.Sample/Venues/**", "tests/Rezerv.Sample.Tests/Venues/**"]
+  pricing: ["src/Rezerv.Sample/Pricing/**", "tests/Rezerv.Sample.Tests/Pricing/**"]

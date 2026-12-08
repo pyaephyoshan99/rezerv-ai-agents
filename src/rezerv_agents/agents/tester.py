@@ -108,7 +108,7 @@ async def run_tester(
         system_prompt=system_prompt,
         task_input=build_task_input(task, plan, check_feedback=check_feedback),
         workspace=workspace,
-        allowed_tools=default_tools_for(ROLE),
+        allowed_tools=default_tools_for(ROLE, workspace),
         write_policy=policy,
         output_schema=TestResult,
         budget=budget,

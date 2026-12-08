@@ -94,12 +94,12 @@ def test_llm_calls_summary_per_stage() -> None:
     from rezerv_agents.reporting import render_llm_calls
 
     def call(stage: str, cost: float, status: int = 200) -> LlmCall:
-        return LlmCall(stage, "claude-sonnet-5-5", status, 10, 1, 0, 0, cost, NOW)
+        return LlmCall(stage, "claude-sonnet-5-5", status, 1000, 1, 200, 30, cost, NOW)
 
     text = render_llm_calls([call("planning", 0.05), call("planning", 0.02), call("coding", 0.03, 529)])
     assert text.splitlines() == [
         "Model calls (gateway): 3, $0.1000",
-        "  planning: 2 call(s), $0.0700",
-        "  coding: 1 call(s), $0.0300",
+        "  planning: 2 call(s), $0.0700, 2,460 input tokens",
+        "  coding: 1 call(s), $0.0300, 1,230 input tokens",
         "  1 call(s) failed upstream (status 529)",
     ]

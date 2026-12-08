@@ -63,15 +63,25 @@ def repo_map(repo_root: Path, config: RepoConfig, max_entries: int = MAX_REPO_MA
     return "\n".join(entries)
 
 
+REPO_FILES_TITLE = "Repository files"
+REPO_OVERVIEW_TITLE = "Repository overview (code folders; use list_files for the rest)"
+
+
 def build_system_prompt(
-    *, role_prompt: str, agents_md: str, rules: Iterable[Rule], repo_map_text: str
+    *,
+    role_prompt: str,
+    agents_md: str,
+    rules: Iterable[Rule],
+    repo_map_text: str,
+    repo_map_title: str = REPO_FILES_TITLE,
 ) -> str:
+    """Section 12.1 order. With the knowledge layer (M9) the repo map is the folder overview instead."""
     rules_text = render_rules(rules)
     sections = [
         role_prompt,
         "# About this repository (AGENTS.md)\n\n" + (agents_md or "(no AGENTS.md provided)"),
         "# Team rules you must follow\n\n" + (rules_text or "(no rules loaded)"),
-        "# Repository files\n\n" + (repo_map_text or "(empty)"),
+        f"# {repo_map_title}\n\n" + (repo_map_text or "(empty)"),
     ]
     return "\n\n---\n\n".join(sections)
 
