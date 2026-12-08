@@ -163,6 +163,6 @@ cd console && npm ci && npm run typecheck && npm test && npm run build
 
 ## Status
 
-M0–M8 are merged. M9a (knowledge layer and Context agent) is in review. M9b (monitoring and the bug watch
+M0–M9a are merged, along with the H1 hardening fixes and the U1 Console layout. M9b (monitoring and the bug watch
 job) is deferred until a monitoring tool is chosen. Open items that need people (GitHub App, Asana setup,
 SSO, eval tasks) are listed in `BUILD_SPEC.md` §17 and `PROGRESS.md`.
