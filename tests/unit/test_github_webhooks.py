@@ -176,7 +176,7 @@ async def test_a_redelivery_does_nothing(rig: Rig) -> None:
     fixes = await rig.store.stage_results(run.id, "fix_request")
     assert len(fixes) == 1
     assert len(rig.github.comments) == 1
-    assert await rig.store.delivery_outcome("same") == f"{run.id}: /agent fix #1 queued"
+    assert await rig.store.delivery_outcome("same") == f"{run.id}: /agent fix #1 queued (rule proposal #1)"
 
 
 async def test_a_failed_delivery_can_be_redelivered(rig: Rig, db: AsyncEngine) -> None:
@@ -277,7 +277,7 @@ async def test_workspace_outside_workspaces_dir_is_never_removed(rig: Rig, tmp_p
 async def test_agent_fix_from_an_allowed_user(rig: Rig, db: AsyncEngine) -> None:
     run = await rig.open_pr_run()
     status, outcome = await rig.send("issue_comment", payload("issue_comment.created"))
-    assert (status, outcome) == (200, f"{run.id}: /agent fix #1 queued")
+    assert (status, outcome) == (200, f"{run.id}: /agent fix #1 queued (rule proposal #1)")
     after = await rig.store.get_run(run.id)
     assert after.state == RunState.CODING
     events = await rig.store.events(run.id)
@@ -374,6 +374,7 @@ async def test_remember_saves_a_rule_proposal(rig: Rig) -> None:
         "repo": REPO,
         "text": rule,
         "proposed_by": "github:alice",
+        "source": "remember",
         "source_run_id": run.id,
         "status": "proposed",
     }
@@ -416,7 +417,7 @@ async def test_a_failed_reply_does_not_undo_the_fix(db: AsyncEngine, tmp_path: P
     rig = Rig(db, tmp_path, Commenter(fail=True))
     run = await rig.open_pr_run()
     status, outcome = await rig.send("issue_comment", payload("issue_comment.created"))
-    assert (status, outcome) == (200, f"{run.id}: /agent fix #1 queued")
+    assert (status, outcome) == (200, f"{run.id}: /agent fix #1 queued (rule proposal #1)")
     assert (await rig.store.get_run(run.id)).state == RunState.CODING
 
 

@@ -17,12 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from rezerv_agents.api.console import CONSOLE_HEADER, create_console_app, host_name
 from rezerv_agents.cli import is_loopback
-from rezerv_agents.config import GitHubSettings, Settings
+from rezerv_agents.config import GitHubSettings, RulesSettings, Settings
 from rezerv_agents.db.asana_store import AsanaStore
 from rezerv_agents.db.engine import make_sessionmaker
 from rezerv_agents.db.models import LlmCallRow
+from rezerv_agents.db.rule_store import RuleStore
 from rezerv_agents.db.store import Change, NewStageResult, RunStore
 from rezerv_agents.domain.plan import Plan
+from rezerv_agents.domain.rule_proposal import RuleDraft
 from rezerv_agents.domain.run import Run
 from rezerv_agents.gateway.store import GatewayStore
 from rezerv_agents.integrations.asana_events import AsanaEvents
@@ -32,6 +34,7 @@ from rezerv_agents.runtime.fake import FakeRuntime
 from rezerv_agents.statemachine import RunState
 from tests.conftest import make_plan_dict
 from tests.unit.asana_fake import ALICE, FakeAsana, fixture, make_client, with_asana
+from tests.unit.rules_fake import draft_dict
 from tests.unit.test_pipeline import TASK
 
 REPO = "acme/sandbox"
@@ -414,3 +417,89 @@ def test_console_command_refuses_non_loopback(tmp_path: Path, host: str) -> None
     result = CliRunner().invoke(app, ["console"], obj=AppContext(settings=settings))
     assert result.exit_code == 1
     assert "only listens on 127.0.0.1 / localhost" in result.output
+
+
+# ---------------------------------------------------------------- rule proposals (M8a)
+
+
+async def drafted_rule(rig: Rig, *, by: str = "github:bob") -> int:
+    run = await rig.store.create_run(task=TASK, repo=REPO, created_by="t")
+    pid = await rig.store.add_rule_proposal(
+        repo=REPO, text="Use DateTimeOffset", proposed_by=by, source_run_id=run.id
+    )
+    rules = RuleStore(rig.engine)
+    await rules.claim_for_drafting(lease_seconds=60)
+    await rules.save_draft(
+        pid,
+        draft=RuleDraft.model_validate(draft_dict()),
+        status="drafted",
+        rule_markdown="## Store reservation times as DateTimeOffset\n- x\n- Status: active",
+    )
+    return pid
+
+
+async def test_rules_list_and_detail(rig: Rig) -> None:
+    pid = await drafted_rule(rig)
+    (rule,) = (await rig.get("/rules"))["rules"]
+    assert rule["id"] == pid
+    assert (rule["status"], rule["source"], rule["proposed_by"]) == ("drafted", "remember", "github:bob")
+    assert rule["draft"]["title"] == "Store reservation times as DateTimeOffset"
+    assert rule["rule_markdown"].endswith("- Status: active")
+    assert (rule["can_approve"], rule["approve_blocked"]) == (True, None)
+    assert (await rig.get(f"/rules/{pid}"))["id"] == pid
+    assert (await rig.get("/rules?status=proposed"))["rules"] == []
+    assert (await rig.http.get("/api/console/rules?status=nonsense")).status_code == 422
+    assert (await rig.http.get("/api/console/rules/999")).status_code == 404
+
+
+async def test_approve_and_reject_rules(rig: Rig) -> None:
+    first, second = await drafted_rule(rig), await drafted_rule(rig)
+    approved = await rig.post(f"/rules/{first}/approve")
+    assert approved.status_code == 200, approved.text
+    assert (approved.json()["status"], approved.json()["decided_by"]) == ("approved", ACTOR)
+    assert approved.json()["can_approve"] is False
+    assert (await rig.post(f"/rules/{first}/approve")).status_code == 409  # only once
+    rejected = await rig.post(f"/rules/{second}/reject", {"note": "too vague"})
+    assert (rejected.json()["status"], rejected.json()["decision_note"]) == ("rejected", "too vague")
+    assert (await rig.post(f"/rules/{second}/approve")).status_code == 409
+    assert (await rig.post("/rules/999/reject")).status_code == 404
+
+
+async def test_the_proposer_cannot_approve_their_own_rule(rig: Rig) -> None:
+    pid = await drafted_rule(rig, by=ACTOR)  # saved as a rule from this Console
+    rule = await rig.get(f"/rules/{pid}")
+    assert rule["can_approve"] is False
+    assert "another pilot member must approve" in rule["approve_blocked"]
+    refused = await rig.post(f"/rules/{pid}/approve")
+    assert refused.status_code == 403
+    assert (await rig.get(f"/rules/{pid}"))["status"] == "drafted"
+    assert (await rig.post(f"/rules/{pid}/reject")).status_code == 200  # rejecting your own is fine
+
+
+async def test_single_member_pilot_may_approve_their_own_rule(db: AsyncEngine, tmp_path: Path) -> None:
+    rig = Rig(db, tmp_path)
+    rig.settings = rig.settings.model_copy(update={"rules": RulesSettings(single_member_pilot=True)})
+    app = create_console_app(store=rig.store, gateway=GatewayStore(db), settings=rig.settings, actor=ACTOR)
+    rig.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8790")
+    pid = await drafted_rule(rig, by=ACTOR)
+    assert (await rig.get(f"/rules/{pid}"))["can_approve"] is True
+    assert (await rig.post(f"/rules/{pid}/approve")).json()["status"] == "approved"
+
+
+async def test_rule_decisions_need_the_console_header_and_json(rig: Rig) -> None:
+    pid = await drafted_rule(rig)
+    no_header = await rig.http.post(f"/api/console/rules/{pid}/approve", json={})
+    assert no_header.status_code == 403
+    form = await rig.http.post(
+        f"/api/console/rules/{pid}/approve", content="x", headers={**HEADERS, "Content-Type": "text/plain"}
+    )
+    assert form.status_code == 415
+    assert (await rig.get(f"/rules/{pid}"))["status"] == "drafted"
+
+
+async def test_save_as_rule_is_recorded_as_a_console_proposal(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    response = await rig.post(f"/runs/{run.id}/revise", {"feedback": "use UTC", "rule": "Always use UTC"})
+    pid = response.json()["rule_proposal_id"]
+    rule = await rig.get(f"/rules/{pid}")
+    assert (rule["source"], rule["status"], rule["proposed_by"]) == ("console", "proposed", ACTOR)

@@ -212,7 +212,7 @@ async def test_errors_carry_githubs_message_but_no_token(rsa_key: tuple[str, str
         422, json={"message": "Validation Failed", "errors": [{"message": "No commits between main and x"}]}
     )
     with pytest.raises(GitHubError) as caught:
-        await _client(rsa_key, fake).create_draft_pr(REPO, head="h", base="main", title="t", body="b")
+        await _client(rsa_key, fake).create_draft_pr(REPO, head="agent/h", base="main", title="t", body="b")
     assert caught.value.status == 422
     assert "Validation Failed" in str(caught.value)
     assert INSTALLATION_TOKEN not in str(caught.value)

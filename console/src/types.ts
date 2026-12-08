@@ -122,3 +122,53 @@ export interface DecisionResult {
   run: RunSummary;
   rule_proposal_id: number | null;
 }
+
+export type RuleStatus =
+  | "proposed"
+  | "drafted"
+  | "duplicate"
+  | "not_a_rule"
+  | "draft_failed"
+  | "approved"
+  | "pr_open"
+  | "pr_failed"
+  | "merged"
+  | "closed"
+  | "rejected";
+
+export interface RuleDraft {
+  is_rule: boolean;
+  title: string;
+  bullets: string[];
+  why: string;
+  area: string;
+  applies_to: string[];
+  duplicate_of: string | null;
+  reason: string;
+}
+
+export interface RuleProposal {
+  id: number;
+  repo: string;
+  area: string | null;
+  text: string;
+  source: "remember" | "console" | "agent_fix";
+  source_run_id: string | null;
+  proposed_by: string;
+  status: RuleStatus;
+  draft: RuleDraft | null;
+  rule_markdown: string | null;
+  draft_attempts: number;
+  last_error: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+  eval_result: Record<string, unknown> | null;
+  pr_number: number | null;
+  pr_url: string | null;
+  pr_branch: string | null;
+  created_at: string;
+  updated_at: string;
+  can_approve: boolean;
+  approve_blocked: string | null;
+}

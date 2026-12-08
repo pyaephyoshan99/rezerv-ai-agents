@@ -7,6 +7,8 @@
 - Git over HTTPS gets the token through ``git_auth_env``: an ``http.<url>.extraHeader`` set in git's
   *environment* (``GIT_CONFIG_COUNT``), so it never appears in argv, a remote URL or ``.git/config``.
 - Webhook deliveries are checked with ``verify_signature`` (HMAC-SHA256, ``X-Hub-Signature-256``).
+- Rules PRs (M8) are made through the contents API without a clone: ``create_branch`` and ``put_file`` refuse
+  any branch outside ``agent/`` (no writes to the base branch or anyone's branch).
 
 Secrets (the App's private key, the webhook secret) are read from the environment by ``load_credentials``
 and never logged: error messages carry only the method, path, status and GitHub's message.
@@ -15,6 +17,7 @@ and never logged: error messages carry only the method, path, status and GitHub'
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import time
@@ -22,6 +25,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -37,6 +41,8 @@ TOKEN_REFRESH_MARGIN_SECONDS = 5 * 60
 TOKEN_PERMISSIONS = {"contents": "write", "pull_requests": "write", "issues": "write"}
 MAX_BODY_CHARS = 65_000  # GitHub's limit for PR bodies and comments is 65,536
 SIGNATURE_PREFIX = "sha256="
+AGENT_BRANCH_PREFIX = "agent/"  # the only branches the service may create or write to (section 14)
+MAX_FILE_BYTES = 1_000_000  # larger files are not read through the contents API
 
 PRIVATE_KEY_FILE_ENV = "GITHUB_APP_PRIVATE_KEY_FILE"
 PRIVATE_KEY_ENV = "GITHUB_APP_PRIVATE_KEY"
@@ -130,6 +136,13 @@ class PullRequest:
     url: str
 
 
+@dataclass(frozen=True)
+class RepoFile:
+    path: str
+    text: str
+    sha: str  # blob SHA, needed to update the file
+
+
 @dataclass
 class _CachedToken:
     token: str = field(repr=False)
@@ -190,6 +203,12 @@ class GitHubClient:
     # ------------------------------------------------------------------ pull requests and comments
 
     async def create_draft_pr(self, repo: str, *, head: str, base: str, title: str, body: str) -> PullRequest:
+        return await self.create_pr(repo, head=head, base=base, title=title, body=body, draft=True)
+
+    async def create_pr(
+        self, repo: str, *, head: str, base: str, title: str, body: str, draft: bool
+    ) -> PullRequest:
+        _check_agent_branch(head)
         data = await self._repo_call(
             "POST",
             repo,
@@ -199,7 +218,7 @@ class GitHubClient:
                 "head": head,
                 "base": base,
                 "body": truncate_body(body),
-                "draft": True,
+                "draft": draft,
             },
         )
         return PullRequest(number=int(data["number"]), url=str(data["html_url"]))
@@ -224,6 +243,82 @@ class GitHubClient:
         await self._repo_call(
             "POST", repo, f"/repos/{repo}/issues/{number}/comments", json={"body": truncate_body(body)}
         )
+
+    # ------------------------------------------------------------------ contents (rules PRs, M8)
+
+    async def default_branch(self, repo: str) -> str:
+        data = await self._repo_call("GET", repo, f"/repos/{repo}")
+        branch = data.get("default_branch")
+        if not isinstance(branch, str) or not branch:
+            raise GitHubError(f"GitHub did not report a default branch for {repo}")
+        return branch
+
+    async def get_file(self, repo: str, path: str, *, ref: str) -> RepoFile | None:
+        """A UTF-8 text file at ``ref``, or None if it does not exist."""
+        try:
+            data = await self._repo_call("GET", repo, _contents_path(repo, path, ref))
+        except GitHubError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        if data.get("type") != "file":
+            raise GitHubError(f"{path} in {repo} is not a file")
+        if int(data.get("size") or 0) > MAX_FILE_BYTES or data.get("encoding") != "base64":
+            raise GitHubError(f"{path} in {repo} is too large to read through the API")
+        try:
+            text = base64.b64decode(str(data.get("content") or "")).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError) as exc:
+            raise GitHubError(f"{path} in {repo} is not UTF-8 text") from exc
+        return RepoFile(path=path, text=text, sha=str(data.get("sha") or ""))
+
+    async def list_dir(self, repo: str, path: str, *, ref: str) -> list[str]:
+        """Names of the files (not directories) in ``path`` at ``ref``; empty if it does not exist."""
+        token = await self.installation_token(repo)
+        try:
+            items = await self._call_list("GET", _contents_path(repo, path, ref), token=token)
+        except GitHubError as exc:
+            if exc.status == 404:
+                return []
+            raise
+        return sorted(
+            str(i["name"]) for i in items if i.get("type") == "file" and isinstance(i.get("name"), str)
+        )
+
+    async def branch_sha(self, repo: str, branch: str) -> str | None:
+        """The commit ``branch`` points to, or None if it does not exist."""
+        try:
+            data = await self._repo_call(
+                "GET", repo, f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
+            )
+        except GitHubError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        sha = (data.get("object") or {}).get("sha")
+        if not isinstance(sha, str):
+            raise GitHubError(f"GitHub returned no commit for {branch} in {repo}")
+        return sha
+
+    async def create_branch(self, repo: str, branch: str, *, sha: str) -> None:
+        """Create ``agent/...`` at ``sha``. Refuses any other branch name."""
+        _check_agent_branch(branch)
+        await self._repo_call(
+            "POST", repo, f"/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha}
+        )
+
+    async def put_file(
+        self, repo: str, path: str, *, text: str, branch: str, message: str, sha: str | None
+    ) -> None:
+        """Create or update ``path`` on ``agent/...`` in one commit. Refuses any other branch."""
+        _check_agent_branch(branch)
+        body: dict[str, Any] = {
+            "message": message,
+            "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
+            "branch": branch,
+        }
+        if sha:
+            body["sha"] = sha
+        await self._repo_call("PUT", repo, f"/repos/{repo}/contents/{quote(path)}", json=body)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -264,6 +359,15 @@ class GitHubClient:
             return {}
         data = response.json()
         return data if isinstance(data, dict) else {"items": data}
+
+
+def _check_agent_branch(branch: str) -> None:
+    if not branch.startswith(AGENT_BRANCH_PREFIX) or ".." in branch or branch.endswith("/"):
+        raise GitHubError(f"refusing to write to branch {branch!r}: only {AGENT_BRANCH_PREFIX}* branches")
+
+
+def _contents_path(repo: str, path: str, ref: str) -> str:
+    return f"/repos/{repo}/contents/{quote(path)}?ref={quote(ref, safe='')}"
 
 
 def _message(response: httpx.Response) -> str:

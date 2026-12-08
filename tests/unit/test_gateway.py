@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from rezerv_agents.config import GatewaySettings
 from rezerv_agents.db.store import RunStore
 from rezerv_agents.gateway.app import create_gateway_app
-from rezerv_agents.gateway.store import GatewayStore
+from rezerv_agents.gateway.store import RULE_DRAFTING_STAGE, GatewayStore
 from rezerv_agents.statemachine import RunState
 from tests.unit.test_pipeline import TASK
 
@@ -229,6 +229,40 @@ async def test_revoked_token_is_refused(env: Env) -> None:
 async def test_token_dies_when_the_run_stops(env: Env) -> None:
     await env.runs.transition(env.run_id, RunState.FAILED, reason="stopped")
     await _refused(env, await env.post(body()), 403, "invalid, expired or revoked")
+
+
+async def test_rule_drafting_token_outlives_its_stopped_run(env: Env) -> None:
+    """M8: `/remember` on a merged PR is drafted after the run is DONE; that token alone keeps working."""
+    drafting = await env.store.issue(
+        run_id=env.run_id, job_id=None, stage=RULE_DRAFTING_STAGE, run_limit_usd=0.10
+    )
+    await env.runs.transition(env.run_id, RunState.FAILED, reason="stopped")
+    await _refused(env, await env.post(body()), 403, "invalid, expired or revoked")  # the stage token died
+    assert (await env.post(body(), token=drafting)).status_code == 200
+
+
+async def test_rule_drafting_token_is_still_revocable_and_capped(env: Env) -> None:
+    drafting = await env.store.issue(
+        run_id=env.run_id, job_id=None, stage=RULE_DRAFTING_STAGE, run_limit_usd=0.01
+    )
+    await env.runs.transition(env.run_id, RunState.FAILED, reason="stopped")
+    assert (await env.post(body(), token=drafting)).status_code == 200  # $0.0159: over the cap after this
+    capped = await env.post(body(), token=drafting)
+    assert capped.status_code == 403
+    assert (await env.store.refusal(drafting) or "").startswith("budget exceeded")
+    await env.store.revoke(drafting)
+    revoked = await env.post(body(), token=drafting)
+    assert revoked.status_code == 403
+    assert "invalid, expired or revoked" in revoked.json()["error"]["message"]
+    assert len(env.upstream.requests) == 1  # only the first call was forwarded
+
+
+async def test_rule_drafting_token_obeys_the_kill_switch(env: Env) -> None:
+    drafting = await env.store.issue(
+        run_id=env.run_id, job_id=None, stage=RULE_DRAFTING_STAGE, run_limit_usd=1.0
+    )
+    await env.runs.set_kill_switch(True, actor="ops")
+    await _refused(env, await env.post(body(), token=drafting), 403, "kill switch is on")
 
 
 async def test_kill_switch_refuses_every_call(env: Env) -> None:

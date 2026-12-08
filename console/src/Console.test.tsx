@@ -4,9 +4,10 @@ import { parseRoute } from "./App";
 import { ApprovalCard } from "./Approvals";
 import { safeHref } from "./format";
 import { KillSwitch } from "./KillSwitch";
+import { RuleCard } from "./Rules";
 import { RunDetail } from "./RunDetail";
 import { Runs } from "./Runs";
-import { approval, mockFetch, runSummary } from "./test-fixtures";
+import { approval, mockFetch, ruleProposal, runSummary } from "./test-fixtures";
 
 afterEach(cleanup);
 
@@ -153,6 +154,7 @@ describe("helpers", () => {
   it("routes", () => {
     expect(parseRoute("#/runs/R-0012")).toEqual({ page: "run", id: "R-0012" });
     expect(parseRoute("#/runs")).toEqual({ page: "runs" });
+    expect(parseRoute("#/rules")).toEqual({ page: "rules" });
     expect(parseRoute("")).toEqual({ page: "approvals" });
     expect(parseRoute("#/runs/<script>")).toEqual({ page: "approvals" });
   });
@@ -163,5 +165,79 @@ describe("helpers", () => {
     expect(safeHref("data:text/html,x")).toBeNull();
     expect(safeHref("file:///etc/passwd")).toBeNull();
     expect(safeHref(null)).toBeNull();
+  });
+});
+
+describe("rules", () => {
+  it("approving a drafted rule posts to the rules API", async () => {
+    const calls = mockFetch(() => ({ body: ruleProposal({ status: "approved", can_approve: false }) }));
+    const onDone = vi.fn();
+    render(<RuleCard rule={ruleProposal()} onDone={onDone} />);
+    expect(screen.getByText(/- Status: active/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    await screen.findByText("Done: rule proposal #3 is now approved: opening pr.");
+    expect(calls[0]).toMatchObject({
+      url: "/api/console/rules/3/approve",
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Rezerv-Console": "1" },
+      body: {},
+    });
+    expect(onDone).toHaveBeenCalled();
+  });
+
+  it("the proposer sees why they cannot approve", () => {
+    mockFetch(() => ({ body: {} }));
+    const blocked = "you proposed this rule: another pilot member must approve it";
+    render(<RuleCard rule={ruleProposal({ can_approve: false, approve_blocked: blocked })} onDone={() => undefined} />);
+    const approve = screen.getByRole("button", { name: "Approve and open PR" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(screen.getByText(blocked)).toBeTruthy();
+  });
+
+  it("reject sends the note", async () => {
+    const calls = mockFetch(() => ({ body: ruleProposal({ status: "rejected" }) }));
+    render(<RuleCard rule={ruleProposal()} onDone={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    fireEvent.change(screen.getByLabelText("Why not? (optional)"), { target: { value: "too vague" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reject proposal" }));
+    await screen.findByText("Done: rule proposal #3 is now rejected.");
+    expect(calls[0]).toMatchObject({ url: "/api/console/rules/3/reject", body: { note: "too vague" } });
+  });
+
+  it("shows duplicates, non-rules and PR links; untrusted text stays text", () => {
+    mockFetch(() => ({ body: {} }));
+    const draft = { ...ruleProposal().draft!, duplicate_of: "Keep changes small" };
+    render(
+      <RuleCard
+        rule={ruleProposal({
+          status: "pr_open",
+          draft,
+          text: "<img src=x onerror=alert(1)>",
+          pr_number: 12,
+          pr_url: "javascript:alert(1)",
+          can_approve: false,
+        })}
+        onDone={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("note").textContent).toContain("Keep changes small");
+    expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeTruthy();
+    expect(document.querySelector("img")).toBeNull();
+    expect(screen.getByText("Rules PR #12").closest("a")).toBeNull(); // unsafe link is not a link
+    expect(screen.queryByRole("button")).toBeNull(); // no actions once the PR is open
+  });
+
+  it("a non-rule can only be rejected", () => {
+    mockFetch(() => ({ body: {} }));
+    const draft = { ...ruleProposal().draft!, is_rule: false, reason: "a one-off rename" };
+    render(
+      <RuleCard
+        rule={ruleProposal({ status: "not_a_rule", draft, rule_markdown: null, can_approve: false })}
+        onDone={() => undefined}
+      />,
+    );
+    expect(screen.getByText("a one-off rename")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve and open PR" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
   });
 });

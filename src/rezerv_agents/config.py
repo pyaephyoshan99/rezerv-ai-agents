@@ -228,6 +228,23 @@ class AsanaSettings(BaseModel):
         return bool(user_gid) and user_gid in self.allowed_users
 
 
+class RulesSettings(BaseModel):
+    """Rule proposals (BUILD_SPEC.md section 9.4, M8): drafting in ``serve``, approval, rules PRs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Section 9.4: the approver must not be the proposer "if more than one member exists". Set true only for a
+    # one-person pilot, where nobody else could approve.
+    single_member_pilot: bool = False
+    draft_max_cost_usd: float = Field(default=0.10, gt=0)  # per drafting call (Haiku)
+    draft_max_turns: int = Field(default=2, gt=0)
+    max_draft_attempts: int = Field(default=3, gt=0)
+    max_pr_attempts: int = Field(default=5, gt=0)
+    retry_after_seconds: float = Field(default=60, ge=0)
+    lease_seconds: float = Field(default=300, gt=0)  # a crashed process's claim expires after this
+    interval_seconds: float = Field(default=5, gt=0)  # how often `serve` looks for work
+
+
 def _default_console_dir() -> Path:
     # Repository root /console/dist (editable install). Override with REZERV_CONSOLE__STATIC_DIR.
     return Path(__file__).resolve().parents[2] / "console" / "dist"
@@ -276,6 +293,7 @@ class Settings(BaseSettings):
     github: GitHubSettings = GitHubSettings()
     asana: AsanaSettings = AsanaSettings()
     console: ConsoleSettings = ConsoleSettings()
+    rules: RulesSettings = RulesSettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod

@@ -39,6 +39,7 @@ from rezerv_agents.db.models import (
     WebhookDeliveryRow,
 )
 from rezerv_agents.domain.plan import Plan
+from rezerv_agents.domain.rule_proposal import RuleSource
 from rezerv_agents.domain.run import (
     Decision,
     Job,
@@ -506,11 +507,23 @@ class RunStore:
             return row.outcome if row is not None else None
 
     async def add_rule_proposal(
-        self, *, repo: str, text: str, proposed_by: str, source_run_id: str | None
+        self,
+        *,
+        repo: str,
+        text: str,
+        proposed_by: str,
+        source_run_id: str | None,
+        source: RuleSource = "remember",
     ) -> int:
+        """A new rule proposal (section 9.4), status ``proposed``: ``serve`` drafts it, a person decides."""
         async with self._sessions() as session, session.begin():
             row = RuleProposalRow(
-                repo=repo, text=text, proposed_by=proposed_by, source_run_id=source_run_id, status="proposed"
+                repo=repo,
+                text=text,
+                proposed_by=proposed_by,
+                source_run_id=source_run_id,
+                source=source,
+                status="proposed",
             )
             session.add(row)
             await session.flush()
@@ -527,6 +540,7 @@ class RunStore:
                     "repo": r.repo,
                     "text": r.text,
                     "proposed_by": r.proposed_by,
+                    "source": r.source,
                     "source_run_id": r.source_run_id,
                     "status": r.status,
                 }
