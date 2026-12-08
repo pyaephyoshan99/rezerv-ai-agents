@@ -9,9 +9,12 @@ Every delivery is checked before anything else:
 Then:
 - ``pull_request`` closed on an agent PR: merged -> ``DONE``, closed -> ``CANCELLED`` (the workspace is
   removed). A run busy with an `/agent fix` goes to ``NEEDS_HUMAN``.
+- ``pull_request`` closed on a rules PR (``agent/rules-*``, M8): its rule proposal becomes ``merged`` or
+  ``closed``.
 - ``issue_comment`` created on an agent PR, starting with a command:
-  - ``/agent fix <instruction>`` -> a new Coder cycle on the same branch (``RunStore.request_fix``);
-  - ``/remember <rule>`` -> a ``rule_proposals`` row (status ``proposed``; reviewed in M8).
+  - ``/agent fix <instruction>`` -> a new Coder cycle on the same branch (``RunStore.request_fix``), and a
+    rule proposal (source ``agent_fix``; the Rule Drafter dismisses one-off fixes as ``not_a_rule``);
+  - ``/remember <rule>`` -> a rule proposal (status ``proposed``; drafted, then reviewed in the Console).
   Only logins in ``github.allowed_users`` may use them; others get a short reply and nothing happens.
   Comments from bots (including this App) are ignored.
 
@@ -29,9 +32,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from rezerv_agents.config import Settings
+from rezerv_agents.db.rule_store import RuleStore
 from rezerv_agents.db.store import NotPrOpenError, RunStore
 from rezerv_agents.domain.run import Run
 from rezerv_agents.integrations.github import GitHubError, verify_signature
+from rezerv_agents.integrations.rules_repo import is_rules_branch
 from rezerv_agents.logs import get_logger
 from rezerv_agents.statemachine import RunState
 from rezerv_agents.workspace import BRANCH_PREFIX
@@ -75,10 +80,19 @@ def parse_command(body: str) -> Command | None:
 
 
 class GitHubWebhooks:
-    def __init__(self, *, store: RunStore, settings: Settings, github: Commenter, secret: str) -> None:
+    def __init__(
+        self,
+        *,
+        store: RunStore,
+        settings: Settings,
+        github: Commenter,
+        secret: str,
+        rules: RuleStore | None = None,
+    ) -> None:
         if not secret:
             raise ValueError("a webhook secret is required")
         self._store = store
+        self._rules = rules if rules is not None else RuleStore(store.engine)
         self._settings = settings
         self._github = github
         self._secret = secret
@@ -132,6 +146,8 @@ class GitHubWebhooks:
         pr = payload.get("pull_request") or {}
         number = int(pr.get("number") or 0)
         head = _str(pr, "head", "ref")
+        if is_rules_branch(head):
+            return await self._rules_pr_closed(repo, number, head, payload)
         run = await self._agent_run(repo, number, head)
         if run is None:
             return f"ignored: PR #{number} is not an agent PR"
@@ -143,6 +159,17 @@ class GitHubWebhooks:
         if updated.state in (RunState.DONE, RunState.CANCELLED):
             await self._remove_workspace(updated)
         return f"{run.id}: {updated.state.value}"
+
+    async def _rules_pr_closed(self, repo: str, number: int, head: str, payload: dict[str, Any]) -> str:
+        proposal = await self._rules.find_by_pr(repo, number) if number else None
+        if proposal is None or proposal.pr_branch != head:
+            return f"ignored: PR #{number} is not a rules PR"
+        merged = bool((payload.get("pull_request") or {}).get("merged"))
+        actor = "github:" + (_str(payload, "sender", "login") or "unknown")
+        updated = await self._rules.pr_closed(proposal.id, merged=merged, actor=actor)
+        if updated is None:
+            return f"ignored: rule proposal #{proposal.id} is already {proposal.status}"
+        return f"rule proposal #{proposal.id}: {updated.status}"
 
     async def _comment(self, repo: str, payload: dict[str, Any]) -> str:
         if payload.get("action") != "created":
@@ -201,7 +228,11 @@ class GitHubWebhooks:
             f"Working on `/agent fix` #{fix.number} for {run.id}. I'll push to this branch and comment "
             "here when the build, tests and review pass.",
         )
-        return f"{run.id}: /agent fix #{fix.number} queued"
+        # Section 9.4: fixes can teach a rule. The Rule Drafter marks one-off fixes `not_a_rule`.
+        proposal = await self._store.add_rule_proposal(
+            repo=repo, text=text, proposed_by=actor, source_run_id=run.id, source="agent_fix"
+        )
+        return f"{run.id}: /agent fix #{fix.number} queued (rule proposal #{proposal})"
 
     async def _remember(self, repo: str, number: int, run: Run, actor: str, text: str) -> str:
         if not text:
@@ -218,7 +249,8 @@ class GitHubWebhooks:
         await self._reply(
             repo,
             number,
-            f"Saved as rule proposal #{proposal}. A person reviews it before it becomes a team rule.",
+            f"Saved as rule proposal #{proposal}. It will be drafted as a team rule; another pilot member "
+            "reviews it in the Agent Console before a rules PR is opened.",
         )
         return f"{run.id}: rule proposal #{proposal} saved"
 

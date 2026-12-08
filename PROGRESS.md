@@ -12,8 +12,184 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M4b: Gateway, budgets, kill switch, worker isolation | **Done, merged** (PR #7, 2026-12-07) |
 | M5: GitHub integration | **Done, merged** (PR #8, 2026-12-07); sandbox test needs the GitHub App (`TODO(human)`) |
 | M6: Asana integration | **Done, merged** (PR #9, 2026-12-08); sandbox test needs the Asana setup (`TODO(human)`) |
-| M7: Agent Console v1 | **Built; awaiting human review** (branch `m7-console`); SSO is `TODO(human)`, so localhost only |
-| M8–M9 | Not started |
+| M7: Agent Console v1 | **Done, merged** (PR #10, 2026-12-08); SSO is `TODO(human)`, so localhost only |
+| M8a: Rule proposals, Console rules page, rules PRs | **Built; awaiting human review** (branch `m8a-rules`) |
+| M8b: Eval runner | Not started (after M8a is merged) |
+| M9 | Not started |
+
+---
+
+## M8a: Rule proposals, Console rules page, rules PRs (2026-12-08)
+
+M8 is split in two (agreed in the plan): **M8a** turns corrections into team rules, **M8b** (next) is the eval
+runner. In M8a:
+- `/remember` (GitHub or Asana), "save as rule" in the Console and `/agent fix` comments each create a rule
+  proposal;
+- `serve` drafts each proposal with the **Rule Drafter** (Haiku), checking for duplicates against the repo's
+  existing rules;
+- a person reviews the draft on the Console's new **Rules** page;
+- approving it makes `serve` open a **rules PR** on the target repo that adds the rule with
+  `Status: active`. A human merges the PR, and the GitHub webhook marks the proposal merged or closed.
+
+### What was built
+- **Proposal lifecycle** (`domain/rule_proposal.py`): `proposed` → `drafted` | `duplicate` | `not_a_rule` |
+  `draft_failed`. Then `drafted`/`duplicate` → `approved` → `pr_open` (or `pr_failed`) → `merged` | `closed`.
+  Anything before `pr_open` can be `rejected`.
+- **Migration `0006`** adds to `rule_proposals`:
+  - the `source` (`remember` | `console` | `agent_fix`; existing `console:*` rows are backfilled as
+    `console`);
+  - the draft (JSON) and the rendered rule;
+  - the decision (who, when, note) and the PR (number, URL, branch);
+  - attempt counters, the last error, a work lease and `updated_at`;
+  - CHECK constraints on status and source, and indexes.
+- **`db/rule_store.py`** (`RuleStore`):
+  - drafting and PR work is claimed with `FOR UPDATE SKIP LOCKED` plus a lease, so several `serve`
+    processes can share it, and a crashed process's claim expires;
+  - every status change runs on a locked row and checks the current status;
+  - approval refuses the proposer (exact actor match) unless `rules.single_member_pilot` is set.
+- **Rule Drafter** (`agents/rule_drafter.py`, `prompts/rule_drafter.md`):
+  - one Haiku call (`models.rule_drafter`) with no tools;
+  - the request, the areas and every existing rule are passed in delimited blocks;
+  - it decides whether the text is a lasting rule (`/agent fix` is flagged as probably a one-off) and
+    drafts a title, bullets, why, area, globs and `duplicate_of`;
+  - the service then cleans the draft:
+    - titles and bullets become single plain lines;
+    - `Status:`/`Applies to:`/`Why:` bullets are dropped;
+    - an unknown area becomes `general`;
+    - globs must be relative, with no `..`;
+    - `duplicate_of` must name an existing rule, and the same title counts as a duplicate;
+  - the service, not the model, writes `Status: active`. The rendered rule is parsed back with the real
+    rule loader and must be exactly one active rule;
+  - an unusable draft gets one retry with the reason.
+- **Rules PRs** (`integrations/rules_repo.py`):
+  - **GitHub repos**, through the contents API with no clone:
+    - read `.agents/config.yaml` from the default branch, and the rules from `base_branch`;
+    - create `agent/rules-P<id>-<slug>` from `base_branch` and append the rule to
+      `.agents/rules/<area>.md`;
+    - open a (non-draft) PR. Its body shows the rule and the original request in fences they can't close,
+      so @mentions in them notify nobody.
+  - **Local repos**: the same branch is made in a temporary `git worktree`, so the checkout is never touched.
+    Nothing is pushed.
+  - Both are idempotent: a retry reuses the branch, doesn't append twice and reuses an open PR.
+- **GitHub client** (`integrations/github.py`):
+  - new calls: `default_branch`, `get_file`, `list_dir`, `branch_sha`, `create_branch`, `put_file` and
+    `create_pr(draft=...)`;
+  - **`create_branch`, `put_file` and `create_pr` refuse any branch outside `agent/`** before making a
+    request.
+- **`serve`** runs a rule loop (`rule_proposals.py`):
+  - drafting: real agents call Claude only through the gateway, with a token for that one call. It is billed
+    to the source run (stage `rule_drafting`), capped at `rules.draft_max_cost_usd` ($0.10) above what the
+    run had spent, and revoked afterwards. Failures are retried (`max_draft_attempts`), then `draft_failed`;
+  - rules PRs: failures are retried (`max_pr_attempts`), then `pr_failed`;
+  - nothing happens while the kill switch is on.
+- **Gateway (please review):** tokens for the `rule_drafting` stage keep working after their run stops.
+  `/remember` usually arrives on a merged PR, whose run is already `DONE`. The token must still not be
+  revoked, and the kill switch and every budget still apply. Tokens for every other stage still stop when
+  their run stops.
+- **Webhooks**:
+  - `/agent fix` now also creates an `agent_fix` proposal (only when the fix is accepted);
+  - a closed PR from `agent/rules-*` whose number and branch match a proposal marks it `merged` or
+    `closed`;
+  - the `/remember` reply (GitHub and Asana) now says another pilot member reviews it in the Console.
+- **Console**:
+  - API: `GET /rules` (`?status=`), `GET /rules/{id}`, `POST /rules/{id}/approve` (403 for the proposer, 409
+    in the wrong status) and `POST /rules/{id}/reject` (`note`). Each rule carries `can_approve` and the
+    reason when it can't be approved. The localhost guards apply as before;
+  - approval only marks the proposal `approved`, and `serve` opens the PR, so the Console still holds no
+    GitHub credentials;
+  - **Rules page** (`#/rules`): the source, the original text, the draft rendered as it will be added, a
+    duplicate warning, the drafter's note, the last error, the eval result (from M8b), the decision, and the
+    PR link (or the local branch). Approve (disabled for the proposer, with the reason) and Reject (with an
+    optional note). By default it shows only open proposals.
+- **Settings**: `rules.*`: `single_member_pilot` (false), `draft_max_cost_usd`, `draft_max_turns`,
+  `max_draft_attempts`, `max_pr_attempts`, `retry_after_seconds`, `lease_seconds`, `interval_seconds`.
+
+### How to run
+```bash
+uv run rezerv-agents db upgrade                  # applies 0006
+cd console && npm ci && npm run build && cd ..   # the UI has a new Rules page
+uv run rezerv-agents serve                       # drafts proposals; opens PRs for approved ones
+uv run rezerv-agents console                     # http://127.0.0.1:8790/#/rules
+```
+To try it locally without GitHub:
+1. Run a task on a local repo (`submit --repo <path>`).
+2. Use "Request changes" with "save as rule" in the Console.
+3. `serve` drafts the rule.
+4. Approve it as a *different* OS user, or set `REZERV_RULES__SINGLE_MEMBER_PILOT=true`.
+5. `serve` creates `agent/rules-P<id>-…` in that repo.
+
+### Tests (1022 Python + 17 UI, all passing; no network, no Claude)
+- `test_rule_drafter.py` (30):
+  - input blocks (a closing tag inside the request is neutralised);
+  - cleaning: multi-line titles, list markers, smuggled field lines, unknown or traversal areas, the glob
+    allowlist, duplicates from the model and by title, unknown `duplicate_of`, not-a-rule, empty
+    title/bullets;
+  - the exact §9.3 rendering; injection attempts still give exactly one active rule;
+  - `append_rule`;
+  - the call: Haiku, no tools, request text only in the user message; one retry; failure after two.
+- `test_rules_repo.py` (24):
+  - branch and file names (unsafe areas refused); fenced PR text;
+  - GitHub, in memory: snapshot, PR, new area file, base untouched, an idempotent retry after a failed
+    `create_pr`, no credentials;
+  - the real client against a mock transport: reads, writes, and **refusal of `main`, `feature/x`,
+    `agent/../main` and the like before any request**;
+  - local git: reads committed rules (not the working tree), the branch is created and the checkout is
+    untouched, an idempotent retry, a missing base branch, no rules dir.
+- `test_rule_store.py` (19): leases and expiry; drafts; retries and giving up; approve, **self-approval
+  refused** (allowed for a single-member pilot); only drafts can be approved; reject; the PR lifecycle and
+  `find_by_pr`; DB constraints.
+- `test_rule_proposals.py` (18):
+  - drafted, duplicate and not-a-rule; retries then `draft_failed`; an unreadable repo makes no model call;
+  - the kill switch stops drafting and PRs;
+  - **gateway token**: for the source run, stage `rule_drafting`, capped, revoked afterwards, and working
+    after the run stopped; real agents without a gateway fail;
+  - GitHub and local rules PRs; PR retries then `pr_failed`;
+  - `/agent fix` creates a proposal, and a refused fix creates none; rules PR merged or closed; mismatched
+    PR number or branch ignored; the serve loop;
+  - **M8 "done when" (first half)**: `/remember` webhook → drafted → approved via the Console API → rules PR
+    opened → merge webhook → `merged`.
+- `test_gateway.py` (+3): a `rule_drafting` token outlives its stopped run while other tokens die; it is still
+  capped and revocable; it obeys the kill switch.
+- `test_console_api.py` (+6): list and detail, approve and reject (409s, 404), the proposer refused with 403
+  and the reason, single-member pilot, the header and JSON guards on rule decisions, "save as rule" recorded
+  as source `console`.
+- `console/src/Console.test.tsx` (+5): approve posts with the header; the proposer sees why it's disabled;
+  reject sends the note; duplicates, unsafe PR links and `<img onerror>` text; non-rules can only be
+  rejected; the `#/rules` route.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` (74 files) and pytest (1022, none skipped) all pass. In
+  `console/`: typecheck, 17 tests and the build pass.
+- Migration on a throwaway PostgreSQL: upgrade 0005 → 0006 with existing rows (a `console:*` row became
+  source `console`, the other `remember`), downgrade to 0005, and upgrade again.
+- Not done: a real Haiku draft, a real GitHub rules PR (needs the GitHub App, `TODO(human)`), and a look at
+  the Rules page in a browser.
+
+### Assumptions and decisions (please review)
+- **The gateway exception for `rule_drafting` tokens** (above). Without it, `/remember` on a merged PR could
+  never be drafted. The alternative is a separate billing run for rule work. Please confirm this is
+  acceptable.
+- **"Not the proposer"** is an exact match on the actor string until SSO. `github:alice` and `console:alice`
+  count as different people.
+- **Approval opens the PR from `serve`**, not from the Console, so the Console stays credential-free and
+  retries survive GitHub outages.
+- **Rules PRs are ready for review, not drafts**: a person has already approved the content. Agent code PRs
+  stay drafts.
+- **`duplicate` can still be approved** (the reviewer compares); `not_a_rule` and `draft_failed` can only be
+  rejected.
+- **Existing rules from every file and status** are shown to the drafter for duplicate checks (capped at 40k
+  characters).
+- **Local repos get a local branch and no PR.** Nothing tracks their "merge"; the proposal stays `pr_open`.
+- Proposals made before M8a (status `proposed`) are drafted by the next `serve`.
+
+### Open questions
+- Should a rule proposal's status be reported back on the PR or Asana task where it came from (drafted,
+  PR opened)?
+- For local repos, should the Console have a "mark merged/closed" action?
+- M8b next: eval runner (`rezerv-agents eval --repo <path>`), comparing two rule sets. The 20–30 real eval
+  tasks are `TODO(human)`.
+- Still open from earlier milestones: SSO (§17 item 7), a per-run stop, `/agent fix` on `NEEDS_HUMAN` runs,
+  how Asana reaches `serve`, the Coder-round counting question and the `dotnet format` CI flake.
 
 ---
 

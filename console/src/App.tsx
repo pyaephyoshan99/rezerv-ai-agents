@@ -3,16 +3,18 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { Approvals } from "./Approvals";
 import { KillSwitch } from "./KillSwitch";
+import { Rules } from "./Rules";
 import { RunDetail } from "./RunDetail";
 import { Runs } from "./Runs";
 
-export type Route = { page: "approvals" } | { page: "runs" } | { page: "run"; id: string };
+export type Route = { page: "approvals" } | { page: "runs" } | { page: "run"; id: string } | { page: "rules" };
 
 export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#/, "");
   const run = /^\/runs\/(R-\d+)$/.exec(path);
   if (run?.[1]) return { page: "run", id: run[1] };
   if (path === "/runs") return { page: "runs" };
+  if (path === "/rules") return { page: "rules" };
   return { page: "approvals" };
 }
 
@@ -44,8 +46,11 @@ export function App() {
           <a href="#/approvals" className={route.page === "approvals" ? "current" : ""}>
             Approvals
           </a>
-          <a href="#/runs" className={route.page !== "approvals" ? "current" : ""}>
+          <a href="#/runs" className={route.page === "runs" || route.page === "run" ? "current" : ""}>
             Runs
+          </a>
+          <a href="#/rules" className={route.page === "rules" ? "current" : ""}>
+            Rules
           </a>
         </nav>
         <KillSwitch />
@@ -55,6 +60,7 @@ export function App() {
         {route.page === "approvals" && <Approvals />}
         {route.page === "runs" && <Runs />}
         {route.page === "run" && <RunDetail runId={route.id} />}
+        {route.page === "rules" && <Rules />}
       </main>
     </>
   );

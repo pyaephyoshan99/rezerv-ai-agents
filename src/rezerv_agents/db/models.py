@@ -20,6 +20,9 @@ M6 tables (Asana):
   wants a webhook answer within seconds. Events have no ID, so ``dedupe_key`` is the SHA-256 of the event;
 - ``asana_outbox``: one row per state change of an Asana run, written in the same transaction as the change.
   A sender sets the task's fields and posts comments in order, retrying when Asana is unavailable.
+M8a: ``rule_proposals`` gains its source, the Rule Drafter's draft, the decision, the rules PR, and a lease
+(migration 0006). Statuses are listed in ``domain/rule_proposal.py``.
+
 Schema changes go through Alembic migrations in ``db/migrations``.
 """
 
@@ -45,6 +48,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from rezerv_agents.domain.rule_proposal import RULE_SOURCES, RULE_STATUSES
 from rezerv_agents.statemachine import RunState
 
 STATES_SQL = ", ".join(f"'{s.value}'" for s in RunState)
@@ -219,20 +223,49 @@ class WebhookDeliveryRow(Base):
 
 
 class RuleProposalRow(Base):
-    """A team rule someone asked the agents to remember (section 9.4). Reviewed and turned into PRs in M8."""
+    """A team rule someone asked the agents to remember (section 9.4), its draft, decision and rules PR (M8).
+
+    ``lease_until`` marks a row a ``serve`` process is drafting or opening a PR for, so two processes never do
+    the same work; a crashed process's lease simply expires.
+    """
 
     __tablename__ = "rule_proposals"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in RULE_STATUSES) + ")",
+            name="rule_proposals_status_valid",
+        ),
+        CheckConstraint(
+            "source IN (" + ", ".join(f"'{s}'" for s in RULE_SOURCES) + ")",
+            name="rule_proposals_source_valid",
+        ),
+        Index("rule_proposals_status", "status", "id"),
+        Index("rule_proposals_repo_pr", "repo", "pr_number"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     repo: Mapped[str] = mapped_column(Text, nullable=False)
     area: Mapped[str | None] = mapped_column(String(100))
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="remember")
     source_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     proposed_by: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="proposed")
+    draft_json: Mapped[dict[str, Any] | None] = mapped_column()
+    rule_markdown: Mapped[str | None] = mapped_column(Text)
+    draft_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(200))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_note: Mapped[str | None] = mapped_column(Text)
     eval_result_json: Mapped[dict[str, Any] | None] = mapped_column()
     pr_number: Mapped[int | None] = mapped_column(Integer)
+    pr_url: Mapped[str | None] = mapped_column(Text)
+    pr_branch: Mapped[str | None] = mapped_column(Text)
+    pr_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
 
 
 QUEUE_STATUSES = ("pending", "done", "failed")

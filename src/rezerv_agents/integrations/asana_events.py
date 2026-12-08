@@ -220,7 +220,8 @@ class AsanaEvents:
         )
         await self._reply(
             task_gid,
-            f"Saved as rule proposal #{proposal}. A person reviews it before it becomes a team rule.",
+            f"Saved as rule proposal #{proposal}. It will be drafted as a team rule; another pilot member "
+            "reviews it in the Agent Console before a rules PR is opened.",
         )
         return f"{run.id}: rule proposal #{proposal} saved"
 

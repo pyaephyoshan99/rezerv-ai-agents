@@ -374,3 +374,8 @@ def next_run_id(*dirs: Path) -> str:
             if m is not None:
                 highest = max(highest, int(m.group(1)))
     return f"R-{highest + 1:04d}"
+
+
+async def run_git(args: list[str], *, cwd: Path, git: GitSettings) -> str:
+    """Run one git command with the same isolated environment and safety options as workspace commands."""
+    return await _git(args, cwd=cwd, git=git)

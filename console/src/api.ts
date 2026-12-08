@@ -1,7 +1,7 @@
 // Console API client. Every change is a JSON POST with the X-Rezerv-Console header: the server refuses
 // anything else, which keeps other websites from making the browser act on the Console.
 
-import type { Approval, DecisionResult, KillSwitch, RunDetail, RunSummary } from "./types";
+import type { Approval, DecisionResult, KillSwitch, RuleProposal, RunDetail, RunSummary } from "./types";
 
 const BASE = "/api/console";
 
@@ -49,4 +49,7 @@ export const api = {
   stop: (id: string) => post<DecisionResult>(`/runs/${encodeURIComponent(id)}/stop`, {}),
   killSwitch: () => request<KillSwitch>("/kill-switch"),
   setKillSwitch: (on: boolean) => post<KillSwitch>("/kill-switch", { on }),
+  rules: () => request<{ rules: RuleProposal[] }>("/rules").then((r) => r.rules),
+  approveRule: (id: number) => post<RuleProposal>(`/rules/${id}/approve`, {}),
+  rejectRule: (id: number, note: string) => post<RuleProposal>(`/rules/${id}/reject`, { note }),
 };

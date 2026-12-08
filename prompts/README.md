@@ -1,4 +1,5 @@
 # Agent role prompts
 
-One file per role (`intake.md`, `context.md`, `planner.md`, `tester.md`, `coder.md`, `reviewer.md`).
-They are versioned and change only through a PR with eval results. Added in M2 (planner) and M3 (others).
+One file per role (`intake.md`, `context.md`, `planner.md`, `tester.md`, `coder.md`, `reviewer.md`,
+`rule_drafter.md`). They are versioned and change only through a PR with eval results. Added in M2 (planner),
+M3 (tester, coder, reviewer) and M8 (rule drafter).

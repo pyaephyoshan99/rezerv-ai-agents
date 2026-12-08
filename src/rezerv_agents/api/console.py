@@ -8,7 +8,11 @@ Endpoints (JSON, under ``/api/console``):
 - ``POST /runs/{id}/approve | revise | stop``: the same ``RunStore.decide`` that Asana's comment commands
   use, so the effect and the audit trail (``run_events``, Asana outbox) are the same; only the actor differs.
   ``revise`` can also save the feedback as a rule proposal ("save as rule", section 9.4);
-- ``GET /kill-switch``, ``POST /kill-switch``.
+- ``GET /kill-switch``, ``POST /kill-switch``;
+- ``GET /rules``, ``GET /rules/{id}``: rule proposals with their draft, status and rules PR (M8, 9.4);
+  ``POST /rules/{id}/approve | reject``. Approval only marks the proposal ``approved``: ``serve`` opens the
+  PR, so the Console still needs no GitHub credentials. The proposer cannot approve their own rule unless
+  ``rules.single_member_pilot`` is set (section 9.4).
 
 No login yet (company SSO is ``TODO(human)``), so the Console must only be reachable from this machine:
 - the server binds to loopback only (``cli.console``);
@@ -33,8 +37,22 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from rezerv_agents.config import Settings
+from rezerv_agents.db.rule_store import (
+    ProposalNotFoundError,
+    RuleStore,
+    SelfApprovalError,
+    WrongStatusError,
+)
 from rezerv_agents.db.store import NoPlanError, NotAwaitingApprovalError, RunNotFoundError, RunStore
 from rezerv_agents.domain.plan import Plan
+from rezerv_agents.domain.rule_proposal import (
+    APPROVABLE,
+    RULE_STATUSES,
+    RuleDraft,
+    RuleProposal,
+    RuleSource,
+    RuleStatus,
+)
 from rezerv_agents.domain.run import Decision, Run, cost_by_stage
 from rezerv_agents.gateway.store import GatewayStore
 from rezerv_agents.logs import get_logger
@@ -172,6 +190,36 @@ class DecisionOut(_Model):
     rule_proposal_id: int | None = None
 
 
+class RuleOut(_Model):
+    id: int
+    repo: str
+    area: str | None
+    text: str
+    source: RuleSource
+    source_run_id: str | None
+    proposed_by: str
+    status: RuleStatus
+    draft: RuleDraft | None
+    rule_markdown: str | None
+    draft_attempts: int
+    last_error: str | None
+    decided_by: str | None
+    decided_at: datetime | None
+    decision_note: str | None
+    eval_result: dict[str, Any] | None
+    pr_number: int | None
+    pr_url: str | None
+    pr_branch: str | None
+    created_at: datetime
+    updated_at: datetime
+    can_approve: bool  # for the Console's acting user
+    approve_blocked: str | None  # why not, when the status would allow it
+
+
+class RejectIn(_Model):
+    note: str = Field(default="", max_length=MAX_TEXT_CHARS)
+
+
 def host_name(host_header: str) -> str:
     """``Host`` without its port (IPv6 literals keep their brackets)."""
     host = host_header.strip().lower()
@@ -187,7 +235,9 @@ def create_console_app(
     settings: Settings,
     actor: str,
     static_dir: Path | None = None,
+    rules: RuleStore | None = None,
 ) -> FastAPI:
+    rule_store = rules if rules is not None else RuleStore(store.engine)
     app = FastAPI(title="rezerv-agents console", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -239,6 +289,31 @@ def create_console_app(
             raise HTTPException(409, str(exc)) from None
         _log.info("console decision", extra={"run_id": run_id, "decision": decision, "actor": actor})
         return run
+
+    def rule_out(proposal: RuleProposal) -> RuleOut:
+        blocked = None
+        if proposal.proposed_by == actor and not settings.rules.single_member_pilot:
+            blocked = "you proposed this rule: another pilot member must approve it"
+        return RuleOut(
+            **proposal.model_dump(exclude={"pr_attempts"}),
+            can_approve=proposal.status in APPROVABLE and blocked is None,
+            approve_blocked=blocked if proposal.status in APPROVABLE else None,
+        )
+
+    async def rule_action(action: Callable[[], Awaitable[RuleProposal]]) -> RuleOut:
+        try:
+            proposal = await action()
+        except ProposalNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except SelfApprovalError as exc:
+            raise HTTPException(403, str(exc)) from None
+        except WrongStatusError as exc:
+            raise HTTPException(409, str(exc)) from None
+        _log.info(
+            "console rule decision",
+            extra={"proposal": proposal.id, "status": proposal.status, "actor": actor},
+        )
+        return rule_out(proposal)
 
     @router.get("/me")
     async def me() -> dict[str, str]:
@@ -299,7 +374,11 @@ def create_console_app(
         proposal = None
         if body.rule is not None and body.rule.strip():
             proposal = await store.add_rule_proposal(
-                repo=run.repo, text=body.rule.strip(), proposed_by=actor, source_run_id=run.id
+                repo=run.repo,
+                text=body.rule.strip(),
+                proposed_by=actor,
+                source_run_id=run.id,
+                source="console",
             )
         return DecisionOut(run=await summary(run), rule_proposal_id=proposal)
 
@@ -315,6 +394,27 @@ def create_console_app(
     async def set_kill_switch(body: KillSwitchIn) -> KillSwitchOut:
         state = await store.set_kill_switch(body.on, actor=actor)
         return KillSwitchOut.model_validate(state, from_attributes=True)
+
+    @router.get("/rules")
+    async def rule_list(limit: int = 200, status: str | None = None) -> dict[str, list[RuleOut]]:
+        if status is not None and status not in RULE_STATUSES:
+            raise HTTPException(422, f"unknown status: {status}")
+        statuses: list[RuleStatus] | None = [status] if status is not None else None
+        found = await rule_store.list_proposals(statuses=statuses, limit=min(max(limit, 1), 500))
+        return {"rules": [rule_out(p) for p in found]}
+
+    @router.get("/rules/{proposal_id}")
+    async def rule_detail(proposal_id: int) -> RuleOut:
+        return await rule_action(lambda: rule_store.get(proposal_id))
+
+    @router.post("/rules/{proposal_id}/approve")
+    async def approve_rule(proposal_id: int, body: EmptyIn) -> RuleOut:
+        allow_self = settings.rules.single_member_pilot
+        return await rule_action(lambda: rule_store.approve(proposal_id, actor=actor, allow_self=allow_self))
+
+    @router.post("/rules/{proposal_id}/reject")
+    async def reject_rule(proposal_id: int, body: RejectIn) -> RuleOut:
+        return await rule_action(lambda: rule_store.reject(proposal_id, actor=actor, note=body.note.strip()))
 
     app.include_router(router)
 

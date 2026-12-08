@@ -1,4 +1,4 @@
-import type { Approval, RunSummary } from "./types";
+import type { Approval, RuleProposal, RunSummary } from "./types";
 
 export function runSummary(overrides: Partial<RunSummary> = {}): RunSummary {
   return {
@@ -61,4 +61,42 @@ export function mockFetch(handler: Handler) {
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
   return calls;
+}
+
+export function ruleProposal(overrides: Partial<RuleProposal> = {}): RuleProposal {
+  return {
+    id: 3,
+    repo: "acme/sandbox",
+    area: "reservations",
+    text: "Use DateTimeOffset for reservation times",
+    source: "remember",
+    source_run_id: "R-0001",
+    proposed_by: "github:alice",
+    status: "drafted",
+    draft: {
+      is_rule: true,
+      title: "Store reservation times as DateTimeOffset",
+      bullets: ["Use DateTimeOffset; never DateTime."],
+      why: "",
+      area: "reservations",
+      applies_to: [],
+      duplicate_of: null,
+      reason: "lasting convention",
+    },
+    rule_markdown: "## Store reservation times as DateTimeOffset\n- Use DateTimeOffset; never DateTime.\n- Status: active",
+    draft_attempts: 1,
+    last_error: null,
+    decided_by: null,
+    decided_at: null,
+    decision_note: null,
+    eval_result: null,
+    pr_number: null,
+    pr_url: null,
+    pr_branch: null,
+    created_at: "2026-12-08T09:00:00Z",
+    updated_at: "2026-12-08T09:01:00Z",
+    can_approve: true,
+    approve_blocked: null,
+    ...overrides,
+  };
 }

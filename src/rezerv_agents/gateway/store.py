@@ -17,6 +17,11 @@ from rezerv_agents.runtime.base import Usage
 from rezerv_agents.statemachine import TERMINAL
 
 TOKEN_PREFIX = "rzg_"  # noqa: S105 - a public prefix that marks gateway tokens, not a secret
+# Work billed to a run after the run itself has stopped: drafting a rule from a `/remember` on a merged PR
+# (section 9.4). Tokens for these stages must still be unrevoked, and the kill switch and every budget
+# (run, daily, global) still apply. Tokens for every other stage stop working when their run stops.
+RULE_DRAFTING_STAGE = "rule_drafting"
+POST_RUN_STAGES = frozenset({RULE_DRAFTING_STAGE})
 
 
 def hash_token(token: str) -> str:
@@ -70,7 +75,9 @@ class GatewayStore:
             )
 
     async def grant(self, token: str) -> Grant | None:
-        """The grant for ``token`` if it is known, not revoked, and its run has not stopped."""
+        """The grant for ``token`` if it is known, not revoked, and its run has not stopped.
+
+        Tokens for ``POST_RUN_STAGES`` keep working after their run stops (until revoked)."""
         if not token.startswith(TOKEN_PREFIX):
             return None
         async with self._sessions() as session:
@@ -84,7 +91,7 @@ class GatewayStore:
         if row is None:
             return None
         token_row, state = row
-        if state in {s.value for s in TERMINAL}:
+        if state in {s.value for s in TERMINAL} and token_row.stage not in POST_RUN_STAGES:
             return None
         return Grant(
             token_hash=token_row.token_hash,

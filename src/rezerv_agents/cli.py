@@ -32,6 +32,7 @@ from rezerv_agents.jobs import Approval, JobRunner
 from rezerv_agents.logs import configure_logging
 from rezerv_agents.pipeline import GatewayAccess, Services
 from rezerv_agents.reporting import exit_code, render_history, render_llm_calls, render_summary, run_record
+from rezerv_agents.rule_proposals import RuleProposals
 from rezerv_agents.runtime.base import AgentRuntime
 from rezerv_agents.runtime.subprocess import SubprocessRuntime
 from rezerv_agents.statemachine import TERMINAL, InvalidTransitionError, RunState
@@ -547,11 +548,30 @@ AsanaPollOption = Annotated[
 ]
 
 
+def _rule_proposals(store: RunStore, services: Services) -> RuleProposals:
+    """Drafts rule proposals and opens rules PRs for approved ones (section 9.4)."""
+    from rezerv_agents.db.rule_store import RuleStore
+    from rezerv_agents.integrations.github import GitHubClient
+    from rezerv_agents.integrations.rules_repo import RulesRepos
+
+    github = services.github if isinstance(services.github, GitHubClient) else None
+    return RuleProposals(
+        rules=RuleStore(store.engine),
+        runs=store,
+        repos=RulesRepos(services.settings, github),
+        settings=services.settings,
+        runtime=services.runtime,
+        gateway=services.gateway,
+    )
+
+
 @app.command()
 def serve(ctx: typer.Context, asana_poll: AsanaPollOption = False) -> None:
     """Run queued jobs until stopped. Ctrl-C once: finish the current stage. Twice: interrupt it.
 
     With GitHub configured, also serves its webhook endpoint (`/agent fix`, `/remember`, merged/closed PRs).
+    Also drafts rule proposals (`/remember`, "save as rule", `/agent fix`) and opens a rules PR for each one
+    approved in the Console.
     With Asana configured, also serves the Asana webhook endpoint (or polls, with --asana-poll), starts runs
     from tasks, handles comment commands, and keeps each task's status and comments up to date.
     """
@@ -608,6 +628,7 @@ def serve(ctx: typer.Context, asana_poll: AsanaPollOption = False) -> None:
                 )
             )
             runner = JobRunner(store, services)
+            rules = _rule_proposals(store, services)
             where = f", gateway at {services.gateway.base_url}" if services.gateway else ""
             asana_mode = "" if sync is None else (", polling Asana" if asana_poll else ", Asana webhooks on")
             _notify(
@@ -615,7 +636,9 @@ def serve(ctx: typer.Context, asana_poll: AsanaPollOption = False) -> None:
                 f"as {runner.worker_id}{where}{asana_mode}"
             )
             try:
-                await asyncio.gather(runner.serve(stop), *([sync.serve(stop)] if sync else []))
+                await asyncio.gather(
+                    runner.serve(stop), rules.serve(stop), *([sync.serve(stop)] if sync else [])
+                )
             except asyncio.CancelledError:
                 _notify("interrupted")
 
