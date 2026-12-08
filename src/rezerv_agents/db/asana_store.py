@@ -32,6 +32,7 @@ WEBHOOK_KEY = "asana_webhook"
 HANDSHAKE_KEY = "asana_handshake"
 EVENTS_KEY = "asana_events"
 LEASE_SECONDS = 300
+INSERT_CHUNK = 1_000  # rows per INSERT: 5 parameters each, well under the 32,767 limit
 MAX_ERROR_CHARS = 2_000
 
 
@@ -144,23 +145,27 @@ class AsanaStore:
     # ------------------------------------------------------------------ inbox
 
     async def add_events(self, events: list[dict[str, Any]], *, source: str) -> int:
-        """Store new events; events seen before are skipped. Returns how many were new."""
+        """Store new events (all of them, in one transaction); events seen before are skipped. Returns how
+        many were new. Inserted in chunks to stay under the driver's 32,767 parameters per statement."""
         if not events:
             return 0
         rows = [
             {"dedupe_key": event_key(e), "source": source, "event": e, "status": "pending", "outcome": ""}
             for e in events
         ]
+        new = 0
         async with self._sessions() as session, session.begin():
-            inserted = (
-                await session.execute(
-                    pg_insert(AsanaInboxRow)
-                    .values(rows)
-                    .on_conflict_do_nothing(index_elements=[AsanaInboxRow.dedupe_key])
-                    .returning(AsanaInboxRow.id)
-                )
-            ).all()
-            return len(inserted)
+            for start in range(0, len(rows), INSERT_CHUNK):
+                inserted = (
+                    await session.execute(
+                        pg_insert(AsanaInboxRow)
+                        .values(rows[start : start + INSERT_CHUNK])
+                        .on_conflict_do_nothing(index_elements=[AsanaInboxRow.dedupe_key])
+                        .returning(AsanaInboxRow.id)
+                    )
+                ).all()
+                new += len(inserted)
+        return new
 
     async def claim_event(self) -> InboxEvent | None:
         async with self._sessions() as session, session.begin():

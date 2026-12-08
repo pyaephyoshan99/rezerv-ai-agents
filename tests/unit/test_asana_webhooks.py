@@ -147,6 +147,27 @@ async def test_events_are_stored_once(rig: Rig) -> None:
     assert inbox[0]["event"] == task_event()
 
 
+async def test_every_event_in_a_large_delivery_is_stored(rig: Rig) -> None:
+    # Asana can batch many events; none may be dropped, and the inserts must stay under the driver's
+    # parameter limit (review P2: events past the first 1,000 used to be silently lost)
+    await rig.store.open_handshake(60)
+    await rig.handshake()
+    events = [task_event(task=str(9_000_000 + i)) for i in range(8_000)]
+    response = await rig.deliver(events)
+    assert response.status_code == 200
+    assert response.json() == {"outcome": "stored 8000 new event(s)"}
+    assert len(await rig.inbox()) == 8_000
+
+
+async def test_invalid_entries_are_logged(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
+    await rig.store.open_handshake(60)
+    await rig.handshake()
+    response = await rig.deliver([task_event(), "not an object", 7, None])
+    assert response.json() == {"outcome": "stored 1 new event(s)"}
+    (record,) = [r for r in caplog.records if r.getMessage() == "asana events stored"]
+    assert (record.received, record.new, record.invalid) == (4, 1, 3)  # type: ignore[attr-defined]
+
+
 async def test_event_key_ignores_key_order() -> None:
     event = task_event()
     reordered = dict(reversed(list(event.items())))
