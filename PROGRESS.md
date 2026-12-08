@@ -18,7 +18,7 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M9a: Knowledge layer, Context agent | **Done, merged** (PR #13, 2026-12-08); token measurement needs a real-model run |
 | M9b: Bug protocol (monitoring, watch job) | Deferred by the pilot owner (needs the monitoring tool, §17 item 9) |
 | H1: Hardening from the 2026-12-08 review | **Done, merged** (PR #14, 2026-12-08) |
-| U1: Console layout | **Built; awaiting human review** (branch `u1-console-layout`) |
+| U1: Console layout | **Done, merged** (PR #15, 2026-12-08) |
 
 ---
 
