@@ -26,6 +26,7 @@ from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.repo_config import RepoConfig, RepoConfigError, config_path, load_repo_config
 from rezerv_agents.domain.run import Decision, Run
 from rezerv_agents.domain.task import Task, TaskType, task_from_markdown
+from rezerv_agents.hosts import is_loopback_host
 from rezerv_agents.integrations.asana import AsanaClient, AsanaError, AsanaNotConfiguredError
 from rezerv_agents.integrations.github import GitHubCredentials, GitHubNotConfiguredError, load_credentials
 from rezerv_agents.jobs import Approval, JobRunner
@@ -993,17 +994,6 @@ def kill_switch(
 # ---------------------------------------------------------------------------------------------- Console
 
 
-def is_loopback(host: str) -> bool:
-    import ipaddress
-
-    if host.strip().lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host.strip("[]")).is_loopback
-    except ValueError:
-        return False
-
-
 @app.command("console")
 def console_command(
     ctx: typer.Context,
@@ -1018,7 +1008,7 @@ def console_command(
 
     settings: Settings = ctx.obj.settings
     host = settings.console.host
-    if not is_loopback(host):
+    if not is_loopback_host(host):
         raise _fail(
             ValueError(
                 f"console.host is {host!r}: until company SSO is configured the Console only listens on "

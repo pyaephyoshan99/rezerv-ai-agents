@@ -15,8 +15,9 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M7: Agent Console v1 | **Done, merged** (PR #10, 2026-12-08); SSO is `TODO(human)`, so localhost only |
 | M8a: Rule proposals, Console rules page, rules PRs | **Done, merged** (PR #11, 2026-12-08) |
 | M8b: Eval runner | **Done, merged** (PR #12, 2026-12-08); real eval tasks are `TODO(human)` |
-| M9a: Knowledge layer, Context agent | **Built; awaiting human review** (branch `m9a-knowledge`); token measurement needs a real-model run |
-| M9b: Bug protocol (monitoring, watch job) | Not started (needs the monitoring tool, §17 item 9) |
+| M9a: Knowledge layer, Context agent | **Done, merged** (PR #13, 2026-12-08); token measurement needs a real-model run |
+| M9b: Bug protocol (monitoring, watch job) | Deferred by the pilot owner (needs the monitoring tool, §17 item 9) |
+| H1: Hardening from the 2026-12-08 review | **Done, merged** (PR #14, 2026-12-08) |
 | U1: Console layout | **Built; awaiting human review** (branch `u1-console-layout`) |
 
 ---
@@ -57,7 +58,7 @@ cd console && npm ci && npm run typecheck && npm test && npm run build
 uv run rezerv-agents console           # then open http://127.0.0.1:8790/
 ```
 All checks pass: Console typecheck, 31 component tests (13 new), production build; ruff, `ruff format
---check`, mypy --strict, pytest (1,132 tests, with Docker required).
+--check`, mypy --strict, pytest (1,222 tests after merging H1, with Docker required).
 
 ### Visual check
 - Screenshots in headless Chrome at desktop width and at 600 px, of Approvals, Runs, run detail and Rules,
@@ -74,9 +75,86 @@ All checks pass: Console typecheck, 31 component tests (13 new), production buil
 - Approve, request changes and cancel call the same endpoints as before; only their labels and layout changed
   ("Approve" is now "Approve plan").
 
+---
+
+## H1: Hardening from the 2026-12-08 review (2026-12-08)
+
+An outside review of the repository (`docs/reviews/2026-12-08.md`, moved there from `review.md`) found two
+P1, four P2 and two P3 issues. Every finding was checked against the code and confirmed. H1 fixes all of them
+except the test-layout note (P3), and each fix starts with a test that failed on the old code.
+
+### What was built, finding by finding
+
+| Finding | Fix | Commit |
+|---|---|---|
+| **P1** Webhook bodies were read in full before the size check (chunked uploads, or a false `Content-Length`) | `api/limits.py: read_body_limited` stops reading as soon as the limit is passed: 413 when too large, 400 for a malformed `Content-Length`. Used by both webhooks and the gateway (new `gateway.max_request_bytes`, 32 MB) | `d2d563c` |
+| **P1** Budgets were checked before a call but charged after it, so a call (or several at once) could go past the limit | Each call **reserves its worst-case cost** before it is sent, under one advisory lock, counting recorded calls **and** the reservations of calls in flight. If that doesn't fit the run, daily or monthly budget, the call is refused. The reservation is released in the transaction that records the call, and also on upstream errors, an unreachable upstream, and broken streams. New table `gateway_reservations` (migration 0008) | `259f160` |
+| **P2** Asana comments linked to `/runs/<id>`, which is the JSON API, not the Console page | `console_links.console_run_url` builds `<console_url>/#/runs/<id>` | `67000b5` |
+| **P2** Events after the first 1,000 of an Asana delivery were dropped, yet Asana got a 200 | All events are stored in one transaction, inserted 1,000 rows at a time. Entries that are not objects are counted and logged | `e53baac` |
+| **P2** Two triggers at once (webhook plus poller) could start two runs for one task | `create_run` checks for an active run of the task under the lock that already numbers runs, and raises `TaskBusyError` | `6470617` |
+| **P2** `/agent fix` was committed before its rule proposal; a failure in between made GitHub redeliver, the redelivery was refused and the proposal lost | `request_fix` saves the fix and its proposal in one transaction. A **source key** (GitHub comment ID or Asana story GID) makes a retried `/agent fix` or `/remember` return what was already saved. New column `rule_proposals.source_key`, unique (migration 0009) | `a3717a2` |
+| **P3** The CLI and the Console's Host guard disagreed on what is loopback (`127.0.0.2` started, then got 421 on every request) | One parser, `hosts.is_loopback_host`, used by both. It also rejects malformed Host values the old guard let through (`127.0.0.1:port`, `[::1]x`) | `04bd33d` |
+| **P3** `pytest tests/unit` without Docker quietly skips the database tests | Not changed in H1 (CI already fails closed with `REZERV_REQUIRE_DOCKER=1`) | — |
+
+The README and `docs/SETUP.md` now explain that budgets are a hard cap and how the reservation works.
+
+### How the worst case is estimated
+- **Prompt:** one token per 3 bytes of request body (`gateway.reserve_bytes_per_token`). Each token is priced
+  at the dearest input-side rate (plain input, or a 5-minute or 1-hour cache write), and at the long-prompt
+  tier if the estimate is over that tier's threshold.
+- **Answer:** `max_tokens` at the output rate. `/v1/messages` now requires a positive integer `max_tokens`
+  (the API requires it anyway). `count_tokens` is free and reserves nothing.
+- **Expiry:** a reservation stops counting after `gateway.reservation_ttl_seconds` (1 hour). Normally it is
+  released when the call finishes; expiry only matters if the gateway dies mid-call.
+- If a call still costs more than it reserved, the gateway logs a warning "llm call cost more than its
+  reservation". For that, its prompt would have to average under 3 bytes per token.
+
+### How to run it
+```bash
+uv run rezerv-agents db upgrade        # applies 0008 and 0009
+uv run pytest tests/unit/test_gateway.py tests/unit/test_gateway_pricing.py tests/unit/test_request_limits.py
+uv run pytest tests/unit/test_asana_webhooks.py tests/unit/test_asana_events.py tests/unit/test_github_webhooks.py
+uv run pytest tests/unit/test_hosts.py tests/unit/test_console_api.py tests/unit/test_console_links.py
+```
+All checks pass: ruff, `ruff format --check`, mypy --strict (92 files), pytest (1,222 tests, with Docker
+required). The Console UI did not change.
+
+### Assumptions
+- One advisory lock serialises every budget check, across all runs. At pilot scale this costs a few
+  milliseconds per call.
+- A released reservation is deleted, not marked. The call itself is kept in `llm_calls`.
+- Two tests were changed on purpose:
+  - `test_run_budget` used to assert that the last call "may go over by this call". That is the old behaviour
+    this fix removes.
+- The GitHub test helper `comment_payload` now gives each comment its own ID, as GitHub does. Before, every
+  comment shared one ID, which the new idempotency rightly treated as the same command.
+
+### Capping the agents' output tokens
+- **Problem:** the Claude CLI asks for `max_tokens: 128000` on every call, so each call would reserve about
+  $1.28 (Sonnet) or $2.56 (Opus) of output alone. With the $8 run budget, an Opus stage would be refused after
+  about $4–5 of real spending.
+- **Fix:** the worker now sets `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (new setting
+  `gateway.worker_max_output_tokens`, default 32,000, allowed 1,024–128,000). Checked against the current
+  Claude Code docs (https://code.claude.com/docs/en/env-vars, 2026-12-08):
+  - the variable sets "the maximum number of output tokens for most requests";
+  - thinking is capped one token below that limit, so the cap covers thinking too;
+  - the SDK's `env` is merged on top of the environment, and our worker builds that environment from scratch,
+    so the value reaches the CLI.
+- **Tests:** the real-CLI integration test now checks that every Messages call asks for at most 32,000 output
+  tokens, and runs again with its original $1 run limit. Two more tests cover the setting and its bounds.
+- **Real-model run: PASSED (2026-12-08, run R-0005).** `plan`, `approve`, `resume` on `var/sample-repo` with
+  `tests/fixtures/tasks/midnight-bug.md` and the $8 run budget unchanged.
+  - The run ended **DONE** for **$0.2473**: context $0.0020, planning $0.0977, testing $0.0409, coding
+    $0.0320, reviewing $0.0744, summaries $0.0004. The Reviewer approved and 7/7 tests pass.
+  - 16 model calls. The largest reservation was **$0.71** (Opus), against **$0.05** of real cost for the
+    dearest call. No call cost more than it reserved, nothing was refused, and no reservations were left
+    over.
+  - So with the cap, an Opus stage is refused only when less than about $0.71 of the $8 is left.
+
 ### Open questions
-- This branch starts from `main`, not `h1-hardening`. Both change the status table at the top of this file, so
-  whichever merges second will have a small conflict in that table to resolve.
+- None from this change. The cap can be raised in config if a stage ever needs longer answers.
+- **Health checks, metrics, pinning GitHub Actions and Docker images, and UI improvements** were left for the
+  next step, as agreed.
 
 ---
 

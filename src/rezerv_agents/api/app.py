@@ -11,14 +11,20 @@ from fastapi.responses import JSONResponse
 from rezerv_agents.api import asana_webhooks, github_webhooks
 from rezerv_agents.api.asana_webhooks import AsanaWebhooks
 from rezerv_agents.api.github_webhooks import GitHubWebhooks
+from rezerv_agents.api.limits import BadContentLengthError, BodyTooLargeError, read_body_limited
 
 GITHUB_WEBHOOK_PATH = "/webhooks/github"
 ASANA_WEBHOOK_PATH = "/webhooks/asana"
 
 
-def _too_large(request: Request, limit: int) -> bool:
-    length = request.headers.get("content-length")
-    return length is not None and length.isdigit() and int(length) > limit
+async def _body(request: Request, limit: int) -> bytes | JSONResponse:
+    """The body, read with a hard cap (H1): 413 past the limit, 400 for a malformed Content-Length."""
+    try:
+        return await read_body_limited(request, limit)
+    except BodyTooLargeError:
+        return JSONResponse({"outcome": "payload too large"}, status_code=413)
+    except BadContentLengthError:
+        return JSONResponse({"outcome": "malformed Content-Length"}, status_code=400)
 
 
 def create_api_app(*, github: GitHubWebhooks | None, asana: AsanaWebhooks | None = None) -> FastAPI:
@@ -32,13 +38,14 @@ def create_api_app(*, github: GitHubWebhooks | None, asana: AsanaWebhooks | None
     async def github_webhook(request: Request) -> JSONResponse:
         if github is None:
             return JSONResponse({"outcome": "GitHub is not configured"}, status_code=404)
-        if _too_large(request, github_webhooks.MAX_BODY_BYTES):
-            return JSONResponse({"outcome": "payload too large"}, status_code=413)
+        body = await _body(request, github_webhooks.MAX_BODY_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
         result = await github.handle(
             event=request.headers.get("x-github-event"),
             delivery=request.headers.get("x-github-delivery"),
             signature=request.headers.get("x-hub-signature-256"),
-            body=await request.body(),
+            body=body,
         )
         return JSONResponse(result.body(), status_code=result.status)
 
@@ -46,12 +53,13 @@ def create_api_app(*, github: GitHubWebhooks | None, asana: AsanaWebhooks | None
     async def asana_webhook(request: Request) -> JSONResponse:
         if asana is None:
             return JSONResponse({"outcome": "Asana is not configured"}, status_code=404)
-        if _too_large(request, asana_webhooks.MAX_BODY_BYTES):
-            return JSONResponse({"outcome": "payload too large"}, status_code=413)
+        body = await _body(request, asana_webhooks.MAX_BODY_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
         result = await asana.handle(
             hook_secret=request.headers.get("x-hook-secret"),
             signature=request.headers.get("x-hook-signature"),
-            body=await request.body(),
+            body=body,
         )
         return JSONResponse(result.body(), status_code=result.status, headers=result.headers)
 

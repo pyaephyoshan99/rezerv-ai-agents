@@ -15,8 +15,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from rezerv_agents.api.console import CONSOLE_HEADER, create_console_app, host_name
-from rezerv_agents.cli import is_loopback
+from rezerv_agents.api.console import CONSOLE_HEADER, create_console_app
 from rezerv_agents.config import GitHubSettings, RulesSettings, Settings
 from rezerv_agents.db.asana_store import AsanaStore
 from rezerv_agents.db.engine import make_sessionmaker
@@ -310,14 +309,36 @@ async def test_kill_switch_stops_an_active_run(rig: Rig) -> None:
 # ---------------------------------------------------------------- localhost guards
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1:8790", "localhost:8790", "LOCALHOST", "[::1]:8790", "127.0.0.1"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1:8790",
+        "localhost:8790",
+        "LOCALHOST",
+        "[::1]:8790",
+        "[::1]",
+        "127.0.0.1",
+        "127.0.0.2:8790",  # review P3: the CLI allowed this host, then the Console refused its own requests
+    ],
+)
 async def test_loopback_hosts_are_served(rig: Rig, host: str) -> None:
     response = await rig.http.get("/api/console/me", headers={"Host": host})
     assert response.status_code == 200
 
 
 @pytest.mark.parametrize(
-    "host", ["evil.example", "127.0.0.1.evil.example", "localhost.evil.example:8790", "10.0.0.5:8790", ""]
+    "host",
+    [
+        "evil.example",
+        "127.0.0.1.evil.example",
+        "localhost.evil.example:8790",
+        "10.0.0.5:8790",
+        "",
+        "127.0.0.1:port",
+        "[::1",
+        "[::1]x",
+        "localhost:8790:1",
+    ],
 )
 async def test_other_hosts_are_refused(rig: Rig, host: str) -> None:
     """A DNS-rebinding page reaches 127.0.0.1 with its own host name: refused, reads and writes."""
@@ -365,23 +386,6 @@ async def test_security_headers(rig: Rig) -> None:
         assert response.headers["x-content-type-options"] == "nosniff"
     refused = await rig.http.get("/api/console/me", headers={"Host": "evil.example"})
     assert refused.headers["x-frame-options"] == "DENY"
-
-
-def test_host_name() -> None:
-    assert host_name("127.0.0.1:8790") == "127.0.0.1"
-    assert host_name("[::1]:8790") == "[::1]"
-    assert host_name("LocalHost") == "localhost"
-    assert host_name("") == ""
-
-
-def test_is_loopback() -> None:
-    assert is_loopback("127.0.0.1")
-    assert is_loopback("127.0.0.2")
-    assert is_loopback("localhost")
-    assert is_loopback("::1")
-    assert not is_loopback("0.0.0.0")  # noqa: S104 - the value under test
-    assert not is_loopback("10.0.0.5")
-    assert not is_loopback("console.example")
 
 
 # ---------------------------------------------------------------- the UI files

@@ -212,6 +212,22 @@ class LlmCallRow(Base):
     created_at: Mapped[datetime] = _now()
 
 
+class GatewayReservationRow(Base):
+    """The worst-case cost of one model call in flight. Counted against every budget until the call is
+    recorded in ``llm_calls`` (which deletes the row) or the reservation expires (the gateway died
+    mid-call)."""
+
+    __tablename__ = "gateway_reservations"
+    __table_args__ = (Index("gateway_reservations_expires_at", "expires_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount_usd: Mapped[float] = mapped_column(Numeric(12, 6, asdecimal=False), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class WebhookDeliveryRow(Base):
     """A webhook delivery already handled (``X-GitHub-Delivery``). Redeliveries are ignored."""
 
@@ -243,6 +259,7 @@ class RuleProposalRow(Base):
         ),
         Index("rule_proposals_status", "status", "id"),
         Index("rule_proposals_repo_pr", "repo", "pr_number"),
+        Index("rule_proposals_source_key", "source_key", unique=True),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -251,6 +268,9 @@ class RuleProposalRow(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="remember")
     source_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
+    # The command that created it (``github-comment:<id>``, ``asana-story:<gid>``): a retried command
+    # finds its proposal instead of saving a second one. None for proposals from the Console.
+    source_key: Mapped[str | None] = mapped_column(String(200))
     proposed_by: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="proposed")
     draft_json: Mapped[dict[str, Any] | None] = mapped_column()

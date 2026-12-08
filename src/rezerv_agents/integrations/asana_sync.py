@@ -19,6 +19,7 @@ import contextlib
 from collections.abc import Awaitable, Callable
 
 from rezerv_agents.config import Settings
+from rezerv_agents.console_links import console_run_url
 from rezerv_agents.db.asana_store import AsanaStore, OutboxItem
 from rezerv_agents.db.store import RunNotFoundError, RunStore
 from rezerv_agents.domain.plan import Plan
@@ -233,7 +234,7 @@ class AsanaSync:
 
     def _console_link(self, run: Run) -> str:
         base = self._settings.asana.console_url
-        return f"\n\nDetails: {base.rstrip('/')}/runs/{run.id}" if base else ""
+        return f"\n\nDetails: {console_run_url(base, run.id)}" if base else ""
 
     # ------------------------------------------------------------------ poller
 
