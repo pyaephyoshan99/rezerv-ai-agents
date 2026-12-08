@@ -12,7 +12,8 @@ M4b tables (the LLM gateway):
 
 M5 tables (GitHub):
 - ``webhook_deliveries``: each GitHub delivery ID is processed once (GitHub redelivers);
-- ``rule_proposals``: ``/remember`` requests, saved with status ``new``. Reviewing them is M8 (section 9.4).
+- ``rule_proposals``: ``/remember`` and Console "save as rule" requests, status ``proposed``.
+  Reviewing them is M8 (section 9.4).
 
 M6 tables (Asana):
 - ``asana_inbox``: Asana events (webhook or Events API), stored first and processed afterwards, because Asana
@@ -228,7 +229,7 @@ class RuleProposalRow(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     source_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.id"))
     proposed_by: Mapped[str] = mapped_column(String(200), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="new")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="proposed")
     eval_result_json: Mapped[dict[str, Any] | None] = mapped_column()
     pr_number: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = _now()

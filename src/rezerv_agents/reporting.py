@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from rezerv_agents.config import GitHubSettings
 from rezerv_agents.domain.plan import Plan
 from rezerv_agents.domain.results import Review, TestResult
 from rezerv_agents.domain.run import PlanVersion, Run, RunEvent, StageResult, cost_by_stage, total_usage
@@ -243,6 +244,15 @@ def render_fix_comment(run: Run, results: list[StageResult], fix_number: int, sh
 
 
 def _asana_link(run: Run) -> str:
-    if run.asana_task_gid:
-        return f"https://app.asana.com/0/0/{run.asana_task_gid}"
-    return "none (CLI run)"
+    return asana_task_url(run.asana_task_gid) or "none (CLI run)"
+
+
+def asana_task_url(task_gid: str | None) -> str | None:
+    return f"https://app.asana.com/0/0/{task_gid}" if task_gid else None
+
+
+def pr_url(github: GitHubSettings, run: Run) -> str | None:
+    """The run's pull request on GitHub, if it has one."""
+    if run.pr_number is None or not github.is_github_repo(run.repo):
+        return None
+    return f"{github.git_url.rstrip('/')}/{run.repo}/pull/{run.pr_number}"

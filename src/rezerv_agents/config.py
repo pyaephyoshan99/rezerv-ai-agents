@@ -228,6 +228,25 @@ class AsanaSettings(BaseModel):
         return bool(user_gid) and user_gid in self.allowed_users
 
 
+def _default_console_dir() -> Path:
+    # Repository root /console/dist (editable install). Override with REZERV_CONSOLE__STATIC_DIR.
+    return Path(__file__).resolve().parents[2] / "console" / "dist"
+
+
+class ConsoleSettings(BaseModel):
+    """The Agent Console (``rezerv-agents console``, BUILD_SPEC.md section 16, M7).
+
+    Until company SSO is configured (``TODO(human)``, section 17 item 7) the Console has no login, so it only
+    listens on a loopback address: anyone who can reach it acts as the OS user running it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8790, ge=0, le=65535)
+    static_dir: Path = Field(default_factory=lambda: _default_console_dir())  # `npm run build` output
+
+
 # Local development database from docker/compose.dev.yml: bound to 127.0.0.1, no password (trust auth).
 # Real deployments set REZERV_DATABASE_URL; credentials never live in code or config files.
 DEV_DATABASE_URL = "postgresql+asyncpg://rezerv@127.0.0.1:5433/rezerv_agents"
@@ -256,6 +275,7 @@ class Settings(BaseSettings):
     gateway: GatewaySettings = GatewaySettings()
     github: GitHubSettings = GitHubSettings()
     asana: AsanaSettings = AsanaSettings()
+    console: ConsoleSettings = ConsoleSettings()
     prompts_dir: Path = Field(default_factory=lambda: _default_prompts_dir())
 
     @classmethod

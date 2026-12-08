@@ -11,8 +11,124 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M4a: Persistence, state machine, resumable jobs | **Done, merged** (PR #6, 2026-12-07; real-model smoke test passed) |
 | M4b: Gateway, budgets, kill switch, worker isolation | **Done, merged** (PR #7, 2026-12-07) |
 | M5: GitHub integration | **Done, merged** (PR #8, 2026-12-07); sandbox test needs the GitHub App (`TODO(human)`) |
-| M6: Asana integration | **Built; awaiting human review** (branch `m6-asana`); sandbox test needs the Asana setup (`TODO(human)`) |
-| M7–M9 | Not started |
+| M6: Asana integration | **Done, merged** (PR #9, 2026-12-08); sandbox test needs the Asana setup (`TODO(human)`) |
+| M7: Agent Console v1 | **Built; awaiting human review** (branch `m7-console`); SSO is `TODO(human)`, so localhost only |
+| M8–M9 | Not started |
+
+---
+
+## M7: Agent Console v1 (2026-12-08)
+
+`rezerv-agents console` opens a web Console on this machine. It has four parts:
+- **Approvals**: the full plan, with Approve, Request changes (with an optional "save as rule") and Cancel;
+- **Runs**: each run's stage, owner and cost;
+- **Run detail**: the timeline, stage outputs, cost per stage, plans, the task text and the model calls;
+- the **global kill switch**, in the header.
+
+Approving in the Console calls the same code as `/approve` in Asana, so the effect and the audit trail are
+the same; only the recorded actor differs. Company SSO isn't set up yet, so the Console only listens on
+localhost.
+
+### What was built
+- **Console API** (`api/console.py`, FastAPI, under `/api/console`):
+  - `GET /me`, `GET /runs` (filter with `?state=`; costs come from a single query), `GET /runs/{id}` and
+    `GET /approvals`;
+  - `POST /runs/{id}/approve`, `/revise` (`feedback`, plus an optional `rule`) and `/stop`. These go through
+    `RunStore.decide`, the same call Asana's commands use, so they write the same `run_events` row, plan
+    approval and Asana outbox row. A decision on a run in the wrong state gets 409; an unknown run gets 404;
+    bad input gets 422;
+  - `GET /kill-switch` and `POST /kill-switch`;
+  - "Save as rule" adds a `rule_proposals` row, but only if the revise succeeded.
+- **Localhost safety** (no login until SSO):
+  - `rezerv-agents console` refuses to listen on any non-loopback address;
+  - **`Host` must be `127.0.0.1`, `localhost` or `[::1]`** (421 otherwise), which blocks DNS rebinding;
+  - **every POST needs `Content-Type: application/json` and `X-Rezerv-Console: 1`** (otherwise 415 or 403).
+    Cross-site pages can't send these without a CORS preflight, and no CORS is allowed;
+  - security headers on every response: a strict CSP (`script-src 'self'`, `frame-ancestors 'none'`),
+    `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store`.
+
+  The actor is `console:<OS user who started the Console>`.
+- **The `console` command**: serves the API and the built UI on `127.0.0.1:8790` (`console.*` settings,
+  or `--port`). It needs only the database: no Claude, GitHub or Asana credentials. Ctrl-C stops it.
+- **UI** (`console/`, React 19 + TypeScript + Vite):
+  - runtime dependencies are `react` and `react-dom` only (a small hash router, plain CSS);
+  - task, plan and agent text is always rendered as text, never as HTML; links are only made for `http(s)`
+    URLs;
+  - the pages refresh every 10 s;
+  - Cancel and turning the kill switch on each need a second click to confirm;
+  - `npm run build` writes `console/dist`, which the `console` command serves. `npm run dev` serves the UI on
+    `127.0.0.1:5173` and forwards API calls to the Console.
+- **Rule status** is now `proposed` (§9.4), not `new`. Migration `0005` converts existing rows.
+- **CI**: a new `console` job runs `npm ci`, typecheck, tests and build.
+- **Kill switch ("done when")**: no new mechanism was needed. Since M4b, when it is on, the gateway refuses
+  every model call and no queued stage starts, so working runs move to Needs human. The Console only adds
+  the switch itself.
+
+### How to run
+```bash
+cd console && npm ci && npm run build && cd ..   # once, and after UI changes
+uv run rezerv-agents db upgrade                  # applies 0005
+uv run rezerv-agents console                     # http://127.0.0.1:8790/
+uv run rezerv-agents serve                       # in another terminal: runs the jobs
+```
+UI development: run `uv run rezerv-agents console` and `cd console && npm run dev`, then open
+http://127.0.0.1:5173/.
+
+### Tests (922 Python + 12 UI, all passing; no network)
+- `test_console_api.py` (43):
+  - runs list (costs, filter, bad filter), run detail (events, stages, plans, cost per stage, model calls,
+    no token hashes), PR and Asana links, approvals, `me`, unknown runs and paths;
+  - approve (actor and plan approval, then 409 a second time); revise with and without a rule (status
+    `proposed`); input validation (empty, too long, extra fields); stop; a failed revise saves no rule;
+  - **parity with Asana**: one run approved by an Asana comment and one in the Console have the same state,
+    the same queued Tester job, the same `run_events` trail apart from the actor, and the same outbox rows;
+  - **the kill switch stops an active run**: approve, switch on, and the queued Tester ends in Needs human;
+  - refusals: other `Host` values (including `127.0.0.1.evil.example`) for reads and writes, a missing
+    header, non-JSON bodies (form, text, multipart), CORS preflight; security headers (also on refusals);
+    the `console` command refuses non-loopback hosts;
+  - the built UI is served, and the API wins over static files; a hint when the UI isn't built.
+- `console/src/Console.test.tsx` (12, vitest + Testing Library):
+  - Approve sends a JSON POST with the header;
+  - Request changes requires feedback and sends the rule (or `null`);
+  - Cancel and the kill switch need confirmation; the kill switch can be turned off;
+  - server refusals are shown;
+  - task and plan text containing `<script>`/`<img onerror>` is rendered as text;
+  - the runs table; the run detail timeline and costs; `javascript:` links are not rendered as links;
+  - routes; `safeHref`.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` (68 files) and pytest (922, none skipped) all pass. In
+  `console/`: `npm ci` (0 vulnerabilities), typecheck, 12 tests and the build pass.
+- Smoke test against a throwaway PostgreSQL:
+  - `db upgrade` through 0005; `console` started;
+  - the built page loads with the CSP, and its script comes from `/assets` (no inline script);
+  - a foreign `Host` got 421, and a POST without the header got 403;
+  - kill switch on and off; a revise with a rule recorded `console:<user>` in the timeline, matching
+    `rezerv-agents show`;
+  - Ctrl-C exits with code 0.
+- I couldn't look at the page in a browser here (the Chrome extension wasn't connected). Please give the UI
+  a quick look.
+
+### Assumptions and decisions (please review)
+- **A separate `console` command**, not part of `serve`: it holds no credentials and can run on a laptop
+  against the shared database.
+- **Without SSO there is no login.** Anyone who can open the page on that machine acts as the OS user who
+  started the Console. That is why it is localhost-only and refuses other hosts.
+- **Cancel exists only for plans waiting for approval** (the §5 `stop` edge). A working run is stopped with
+  the global kill switch; a per-run stop is left for later.
+- **"Save as rule"** saves the feedback as the rule text unless you type a different rule. It is only a
+  proposal (`proposed`), reviewed in M8.
+- **The kill switch has no Console-specific behaviour**: the Console turns on the same switch the CLI uses.
+- TypeScript resolved to 7.0 (the native compiler), Vite to 8 and Vitest to 4. All versions are pinned
+  exactly in `package.json`, with `package-lock.json` committed.
+
+### Open questions
+- Company SSO (OIDC) details (§17 item 7): needed before the Console can be reached from anywhere but
+  localhost. Should it then be served by `serve` behind the same reverse proxy as the Asana webhook?
+- Should the Console get a per-run stop for working runs (a new transition to `CANCELLED` from working
+  states)?
+- Still open from M5 and M6: `/agent fix` on `NEEDS_HUMAN` runs, the Tester for fixes, how Asana reaches
+  `serve`; and from M4a, the Coder-round counting question and the `dotnet format` CI flake.
 
 ---
 

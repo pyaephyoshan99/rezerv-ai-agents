@@ -375,7 +375,7 @@ async def test_remember_saves_a_rule_proposal(rig: Rig) -> None:
         "text": rule,
         "proposed_by": "github:alice",
         "source_run_id": run.id,
-        "status": "new",
+        "status": "proposed",
     }
     assert (await rig.store.get_run(run.id)).state == RunState.PR_OPEN  # /remember doesn't move the run
     assert "Saved as rule proposal #1" in rig.github.comments[0][2]
