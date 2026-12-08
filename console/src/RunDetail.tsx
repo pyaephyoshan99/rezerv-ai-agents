@@ -1,23 +1,33 @@
 import { useCallback } from "react";
 
 import { api } from "./api";
-import { ErrorNote, ExternalLink, PlanView, StateBadge, Text } from "./components";
+import { ExternalLink, Loading, PageHeader, PlanView, Scroll, StateBadge, Text } from "./components";
 import { usd, when } from "./format";
 import { usePolling } from "./usePolling";
 
 export function RunDetail({ runId }: { runId: string }) {
   const load = useCallback(() => api.run(runId), [runId]);
-  const { data, error } = usePolling(load);
-  if (!data) return error ? <ErrorNote error={error} /> : <p>Loading…</p>;
+  const poll = usePolling(load);
+  const { data } = poll;
+  const header = <PageHeader title={`Run ${runId}`} subtitle="Timeline, stages, plans and cost." poll={poll} />;
+  if (!data) {
+    return (
+      <>
+        {header}
+        <Loading error={poll.error} />
+      </>
+    );
+  }
   const { run, task } = data;
   const latestPlan = data.plans[data.plans.length - 1];
 
   return (
-    <section>
+    <>
+      {header}
+      <section className="panel">
       <h2>
-        {run.id}: {run.title} <StateBadge state={run.state} status={run.status} />
+        {run.title} <StateBadge state={run.state} status={run.status} />
       </h2>
-      <ErrorNote error={error} />
       <p className="meta">
         {run.state}: {run.reason}
       </p>
@@ -46,7 +56,8 @@ export function RunDetail({ runId }: { runId: string }) {
       )}
 
       <h3>Timeline</h3>
-      <table>
+      <Scroll>
+<table>
         <thead>
           <tr>
             <th>When</th>
@@ -68,12 +79,14 @@ export function RunDetail({ runId }: { runId: string }) {
           ))}
         </tbody>
       </table>
+</Scroll>
 
       <h3>Cost per stage</h3>
       {Object.keys(data.cost_by_stage).length === 0 ? (
         <p className="muted">No model cost yet.</p>
       ) : (
-        <table>
+        <Scroll>
+<table>
           <tbody>
             {Object.entries(data.cost_by_stage).map(([stage, cost]) => (
               <tr key={stage}>
@@ -87,6 +100,7 @@ export function RunDetail({ runId }: { runId: string }) {
             </tr>
           </tbody>
         </table>
+</Scroll>
       )}
 
       <h3>Stages</h3>
@@ -133,7 +147,8 @@ export function RunDetail({ runId }: { runId: string }) {
 
       <h3>Model calls ({data.calls.length})</h3>
       {data.calls.length > 0 && (
-        <table>
+        <Scroll>
+<table>
           <thead>
             <tr>
               <th>When</th>
@@ -159,7 +174,9 @@ export function RunDetail({ runId }: { runId: string }) {
             ))}
           </tbody>
         </table>
+</Scroll>
       )}
     </section>
+    </>
   );
 }

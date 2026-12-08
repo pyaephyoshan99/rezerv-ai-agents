@@ -17,7 +17,63 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M8b: Eval runner | **Done, merged** (PR #12, 2026-12-08); real eval tasks are `TODO(human)` |
 | M9a: Knowledge layer, Context agent | **Done, merged** (PR #13, 2026-12-08); token measurement needs a real-model run |
 | M9b: Bug protocol (monitoring, watch job) | Deferred by the pilot owner (needs the monitoring tool, §17 item 9) |
-| H1: Hardening from the 2026-12-08 review | **Built; awaiting human review** (branch `h1-hardening`) |
+| H1: Hardening from the 2026-12-08 review | **Done, merged** (PR #14, 2026-12-08) |
+| U1: Console layout | **Built; awaiting human review** (branch `u1-console-layout`) |
+
+---
+
+## U1: Console layout (2026-12-08)
+
+The Console was rebuilt to the layout the pilot owner supplied: a dark green sidebar, and Approvals as a review
+queue beside the selected plan. Front end only (`console/src`); no API or Python changes, and no new
+dependencies (icons are inline SVG).
+
+### What was built
+- **App shell** (`App.tsx`, `styles.css`), used by every page:
+  - a sidebar with the Rezerv mark, Approvals (with a live count of waiting plans), Runs and Rules;
+  - "Local console" at the bottom (shows who you act as), and the kill switch;
+  - a page header on every page: large title, subtitle, **Refresh**, "Updated … ago", and a visible warning
+    when a refresh fails (before, old data stayed on screen with only a small error).
+- **Approvals** (`Approvals.tsx`):
+  - left: the review queue (ID, title, repo, status), the selected run highlighted;
+  - right: ID, plan version and risk badges, "Open Asana task", title, summary, numbered plan steps,
+    acceptance criteria, then **Approve plan**, **Request changes** and **Cancel run**;
+  - the selected run is in the address (`#/approvals/R-0042`), so it can be linked and survives a reload;
+  - after a decision the page says what happened and reloads the queue;
+  - **one change from the mockup, as agreed:** Risks stay visible below the acceptance criteria, and root
+    cause, files, similar patterns and out of scope are in a "More plan details" section;
+  - feedback that produced a revised plan is shown above it.
+- **Kill switch** (`KillSwitch.tsx`) now refreshes every 10 seconds, so a change made from the CLI or by another
+  operator shows up. Turning it on still needs a second confirmation.
+- **Runs, run detail and Rules** use the new shell and header. Their content is unchanged; wide tables scroll
+  sideways instead of widening the page.
+- **Small screens** (under 900 px): the sidebar becomes a top bar and the queue sits above the plan. Long code
+  names in plans wrap.
+- **Accessibility:** visible keyboard focus everywhere, a "Skip to content" link, the current page marked for
+  screen readers, and decisions announced in a status region.
+
+### How to run it
+```bash
+cd console && npm ci && npm run typecheck && npm test && npm run build
+uv run rezerv-agents console           # then open http://127.0.0.1:8790/
+```
+All checks pass: Console typecheck, 31 component tests (13 new), production build; ruff, `ruff format
+--check`, mypy --strict, pytest (1,222 tests after merging H1, with Docker required).
+
+### Visual check
+- Screenshots in headless Chrome at desktop width and at 600 px, of Approvals, Runs, run detail and Rules,
+  against the local database. The Chrome extension was not connected, so I could not click through by hand.
+- The data: two plans waiting for approval, seeded in the local dev database with no model calls (one
+  using R-0005's real plan). Afterwards they were stopped (`R-0006` and `R-0007`, now CANCELLED).
+- Fixed from the screenshots: long code names in plan steps could widen the page on narrow screens, and the
+  Rules header was indented.
+
+### Assumptions
+- The queue, count and plan come from one shared poll of `/approvals`, so they cannot disagree.
+- The mockup's font is not bundled. The Console uses "Avenir Next" where available (macOS), then the system
+  font, so it looks slightly different on Windows and Linux.
+- Approve, request changes and cancel call the same endpoints as before; only their labels and layout changed
+  ("Approve" is now "Approve plan").
 
 ---
 
