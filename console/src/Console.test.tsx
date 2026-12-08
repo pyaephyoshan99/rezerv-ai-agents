@@ -125,6 +125,15 @@ describe("runs", () => {
     expect(screen.getByText("$0.1234")).toBeTruthy();
   });
 
+  it("labels runs started by an eval", async () => {
+    mockFetch(() => ({
+      body: { runs: [runSummary({ id: "R-0002", owner: "eval:E-20261208-090000" }), runSummary()] },
+    }));
+    render(<Runs />);
+    await screen.findByText("eval:E-20261208-090000");
+    expect(screen.getAllByText("eval")).toHaveLength(1);
+  });
+
   it("run detail shows the timeline and cost per stage, and no unsafe links", async () => {
     mockFetch(() => ({
       body: {

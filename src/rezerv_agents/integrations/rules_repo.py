@@ -131,7 +131,7 @@ class GitHubRules:
             config_file = await self._client.get_file(repo, f"{AGENTS_DIR}/{CONFIG_FILENAME}", ref=default)
             if config_file is None:
                 raise RulesRepoError(f"{repo} has no {AGENTS_DIR}/{CONFIG_FILENAME} on {default}")
-            config = _parse_config(config_file.text, f"{repo}:{default}")
+            config = parse_config_text(config_file.text, f"{repo}:{default}")
             base = config.base_branch
             files: dict[str, str] = {}
             for name in (await self._client.list_dir(repo, RULES_PATH, ref=base))[:MAX_RULE_FILES]:
@@ -280,7 +280,7 @@ class RulesRepos:
         return await self._for(repo).open_pr(repo, proposal, area=area, title=title, markdown=markdown)
 
 
-def _parse_config(text: str, source: str) -> RepoConfig:
+def parse_config_text(text: str, source: str) -> RepoConfig:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:

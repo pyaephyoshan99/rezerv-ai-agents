@@ -38,7 +38,14 @@ export function Runs() {
                   <StateBadge state={run.state} status={run.status} />
                   <div className="muted small">{run.state}</div>
                 </td>
-                <td>{run.owner}</td>
+                <td>
+                  {run.owner.startsWith("eval:") && (
+                    <span className="badge muted" title="Started by an eval run (rezerv-agents eval)">
+                      eval
+                    </span>
+                  )}{" "}
+                  {run.owner}
+                </td>
                 <td className="num">{usd(run.cost_usd)}</td>
                 <td>{when(run.updated_at)}</td>
               </tr>

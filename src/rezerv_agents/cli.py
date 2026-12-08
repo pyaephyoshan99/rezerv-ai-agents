@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import typer
 
@@ -37,6 +37,9 @@ from rezerv_agents.runtime.base import AgentRuntime
 from rezerv_agents.runtime.subprocess import SubprocessRuntime
 from rezerv_agents.statemachine import TERMINAL, InvalidTransitionError, RunState
 from rezerv_agents.workspace import next_run_id
+
+if TYPE_CHECKING:
+    from rezerv_agents.evals.report import EvalReport
 
 app = typer.Typer(
     name="rezerv-agents",
@@ -688,6 +691,109 @@ def run(
         raise _interrupted(run_id) from None
     typer.echo(summary)
     raise typer.Exit(code=exit_code(final.state))
+
+
+@app.command("eval")
+def eval_command(
+    ctx: typer.Context,
+    repo: RepoPathOption,
+    rules: Annotated[
+        str | None,
+        typer.Option(
+            "--rules",
+            help="Rule set to use: a git ref (its .agents/rules) or a folder of <area>.md files. "
+            "Default: .agents/rules on the base branch.",
+        ),
+    ] = None,
+    compare: Annotated[
+        str | None,
+        typer.Option("--compare", help="A second rule set (git ref or folder): every task runs with both."),
+    ] = None,
+    proposal: Annotated[
+        int | None,
+        typer.Option(
+            "--proposal",
+            help="Compare the rules with and without this rule proposal's draft, and save the result on it.",
+        ),
+    ] = None,
+    task_ids: Annotated[
+        list[str] | None, typer.Option("--task", help="Only this task id (repeatable). Default: all tasks.")
+    ] = None,
+    repeat: Annotated[int, typer.Option("--repeat", help="Runs per task and rule set.", min=1, max=10)] = 1,
+    max_cost_usd: Annotated[
+        float, typer.Option("--max-cost-usd", help="No new task starts once the eval has spent this much.")
+    ] = 25.0,
+    ref: Annotated[
+        str | None,
+        typer.Option("--ref", help="Where to read .agents/ and tasks.yaml (default: base branch)."),
+    ] = None,
+    keep: Annotated[bool, typer.Option("--keep", help="Keep each task's copy and workspace.")] = False,
+) -> None:
+    """Run the past solved tasks in .agents/evals/tasks.yaml and report pass rate, review rounds and cost.
+
+    Each task runs through the whole pipeline (real agents, billed through the gateway) on a copy of the repo
+    at the task's base commit, with today's .agents/ setup. Plans are approved automatically and nothing is
+    pushed. A task passes when the Reviewer approves and the build and tests pass with the fix commit's
+    tests added. Exit code: 0 when the eval finished, 1 on errors, 2 when it stopped early.
+    """
+    from rezerv_agents.db.rule_store import ProposalNotFoundError, RuleStore
+    from rezerv_agents.evals.report import proposal_result, render_report
+    from rezerv_agents.evals.runner import EvalError, EvalRunner, new_eval_id, plan_eval
+    from rezerv_agents.evals.sandbox import SourceRepo
+
+    app_ctx: AppContext = ctx.obj
+    settings = app_ctx.settings
+    if settings.github.is_github_repo(str(repo)):
+        raise _fail(EvalError("eval needs a local clone: pass --repo <path>"))
+    eval_id = new_eval_id()
+    out_dir = settings.evals_dir.resolve() / eval_id
+
+    async def main(store: RunStore) -> EvalReport:
+        source = SourceRepo(repo, settings.git)
+        rule_store = RuleStore(store.engine)
+        draft = await rule_store.get(proposal) if proposal is not None else None
+        plan = await plan_eval(
+            repo=repo,
+            source=source,
+            eval_id=eval_id,
+            out_dir=out_dir,
+            ref=ref,
+            rules=rules,
+            compare=compare,
+            proposal=draft,
+            only=task_ids,
+            repeat=repeat,
+            max_cost_usd=max_cost_usd,
+            keep=keep,
+        )
+        agents = _agents(app_ctx)
+        _notify(
+            f"[{eval_id}] {len(plan.tasks)} task(s) x {len(plan.rule_sets)} rule set(s) x {repeat}; "
+            f"cap ${max_cost_usd:.2f}; output in {out_dir}"
+        )
+        async with _agent_services(app_ctx, agents, store, port=0) as services:
+            runner = EvalRunner(
+                store=store,
+                services=services,
+                plan=plan,
+                source=source,
+                min_number=_min_number(settings),
+                notify=_notify,
+            )
+            report = await runner.run()
+        if draft is not None:
+            await rule_store.set_eval_result(draft.id, proposal_result(report, str(out_dir / "report.json")))
+        return report
+
+    try:
+        report = asyncio.run(_with_store(settings, main))
+    except (EvalError, MissingCredentialsError, DatabaseUnavailableError, ProposalNotFoundError) as exc:
+        raise _fail(exc) from exc
+    except KeyboardInterrupt:
+        raise _interrupted(None) from None
+    typer.echo(render_report(report))
+    typer.echo(f"\nFull report: {out_dir / 'report.json'}")
+    raise typer.Exit(code=2 if report.stopped else 0)
 
 
 RunIdArgument = Annotated[str, typer.Argument(help="Run ID, e.g. R-0005.")]

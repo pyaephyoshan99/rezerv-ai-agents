@@ -13,9 +13,133 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M5: GitHub integration | **Done, merged** (PR #8, 2026-12-07); sandbox test needs the GitHub App (`TODO(human)`) |
 | M6: Asana integration | **Done, merged** (PR #9, 2026-12-08); sandbox test needs the Asana setup (`TODO(human)`) |
 | M7: Agent Console v1 | **Done, merged** (PR #10, 2026-12-08); SSO is `TODO(human)`, so localhost only |
-| M8a: Rule proposals, Console rules page, rules PRs | **Built; awaiting human review** (branch `m8a-rules`) |
-| M8b: Eval runner | Not started (after M8a is merged) |
+| M8a: Rule proposals, Console rules page, rules PRs | **Done, merged** (PR #11, 2026-12-08) |
+| M8b: Eval runner | **Built; awaiting human review** (branch `m8b-evals`); real eval tasks are `TODO(human)` |
 | M9 | Not started |
+
+---
+
+## M8b: Eval runner (2026-12-08)
+
+The second half of M8 (§12). An eval re-runs past solved tasks through the whole pipeline and reports the
+pass rate, review rounds and cost, for one rule set or two side by side. This answers whether a rule change
+helped.
+
+### What was built
+- **`evals/tasks.py`**: the `.agents/evals/tasks.yaml` format (below). It is validated strictly:
+  - unknown keys are refused;
+  - ids are unique and lower-case;
+  - SHAs are hex, and `base` must differ from `fix`;
+  - each task has exactly one of `description` or `task_file`;
+  - `task_file` paths stay inside `.agents/evals/`;
+  - at most 200 tasks.
+- **`evals/sandbox.py`** builds a copy of the target repo for each task:
+  1. it clones with `--no-checkout` and checks out the base branch at the task's `base` commit;
+  2. it removes the remote, so nothing can be pushed;
+  3. it replaces `.agents/` with **today's** setup (from the base branch or `--ref`) and `.agents/rules`
+     with the rule set under test;
+  4. it commits that as one `[eval]` commit. The commit is the run's base, so it never shows in the agents'
+     diff.
+
+  Git refs given on the command line are checked: no leading `-`, no `..`, and a safe character set.
+- **`evals/grading.py`**: a task **passes** when all of these hold:
+  1. the run reaches `DONE` (the Reviewer approved and the agents' own checks passed);
+  2. on a separate copy of the agents' branch, with the fix commit's own test files added (the "hidden
+     tests": files the fix changed that match `paths.tester_can_write`), the build and tests pass.
+
+  Failures say why, for example "tests failed with the hidden tests: Foo_Bar", or "run ended NEEDS_HUMAN: …".
+- **`evals/runner.py`**: `plan_eval` validates everything before anything is spent. `EvalRunner` then runs
+  tasks **one at a time** (attempt → task → rule set):
+  - plans are approved automatically by `eval:<eval-id>`;
+  - each run is a normal run with `created_by = eval:<eval-id>`, so per-run, daily and monthly budgets and the
+    kill switch all apply;
+  - no new task starts once the eval has spent `--max-cost-usd` (default **$25**) or the kill switch is on.
+    The report says the eval stopped early, and the exit code is 2.
+- **`evals/report.py`** produces a terminal table:
+  - per task, the pass/fail result for each rule set;
+  - per rule set, the pass rate, average review rounds, cost and turns;
+  - a comparison line ("pass rate a → b") and the tasks whose result changed.
+
+  The full report goes to `var/evals/<eval-id>/report.json` (`Settings.evals_dir`).
+- **`rezerv-agents eval`** (CLI) takes `--repo <path>` and these options:
+  - `--rules <ref|dir>`: the rule set to use;
+  - `--compare <ref|dir>`: a second rule set to run every task with;
+  - `--proposal <id>`: compares the current rules with the current rules plus a drafted proposal's rule.
+    The result is saved on the proposal (`eval_result_json`) and shown on the Console Rules page;
+  - `--repeat N`, `--task <id>` (repeatable), `--ref`, `--max-cost-usd` and `--keep`.
+
+  It needs a local clone (GitHub `owner/name` is refused) and a database (runs are stored).
+- **Console**: the Runs list marks eval runs with an `eval` badge.
+- `integrations/rules_repo.parse_config_text` is now public, so the eval can read `.agents/config.yaml` from
+  any commit.
+
+### tasks.yaml format
+```yaml
+tasks:
+  - id: midnight-bookings          # lower-case, unique
+    title: Bookings crossing midnight fail
+    type: bug                      # bug | feature | chore
+    description: |                 # or: task_file: tasks/midnight.md  (under .agents/evals/)
+      Editing a reservation from 23:00 to 01:00 throws 'End must be after start'.
+    base: 1a2b3c4                  # the commit before the fix (quote all-digit SHAs)
+    fix: 5d6e7f8                   # the merged fix; its test files are the hidden tests
+```
+
+### How to run
+```bash
+# needs serve's settings: DATABASE_URL, the gateway (`rezerv-agents gateway`) and its budgets
+uv run rezerv-agents eval --repo ../rezerv-backend                          # current rules
+uv run rezerv-agents eval --repo ../rezerv-backend --compare origin/rules-x # two rule sets
+uv run rezerv-agents eval --repo ../rezerv-backend --proposal 7 --repeat 2  # rule proposal 7
+uv run rezerv-agents eval --help
+```
+Real evals call the real agents and cost money (not measured yet; each task costs about one normal run per rule
+set and repeat). The $25 default cap and the budgets limit the spend.
+
+### Tests (1078 Python + 18 UI, all passing; no network, no Claude)
+- `test_eval_tasks.py`: the format, every refusal (bad ids, SHAs, duplicate ids, both or neither of
+  description/task_file, `..` paths, unknown keys, too many tasks).
+- `test_eval_sandbox.py`:
+  - the source copy has the base commit's code, today's `.agents/` and the chosen rules, and no remote;
+  - unsafe refs are refused;
+  - rule sets load from a ref or a folder, and bad rule file names are refused;
+  - the hidden tests come from the fix commit.
+- `test_eval_runner.py` uses FakeRuntime and scripted checks:
+  - **M8 "done when"**: an eval compares two rule sets, and the agents' system prompts show which rules
+    each run had;
+  - the `--proposal` comparison (a proposal without a drafted rule is refused) and the result saved on the proposal;
+  - grading failures (hidden test fails, build fails), and runs ending `NEEDS_HUMAN`/`FAILED`;
+  - the cost cap and the kill switch stop the eval;
+  - `--repeat` and `--task`;
+  - eval runs stored with `eval:<id>`;
+  - folders are cleaned up unless `--keep`;
+  - CLI exit codes and refusals.
+- `tests/integration/test_eval_dotnet.py` (skipped without the .NET SDK): real `dotnet build`/`test`
+  grading on a generated history. The agents' fix passes, and a fix that misses the hidden test fails.
+- Console: the eval badge appears on eval runs only.
+
+### Verified locally
+- ruff, `ruff format --check`, mypy `--strict` (79 files) and pytest (1078, none skipped; dotnet installed)
+  all pass. In `console/`: typecheck, 18 tests and the build pass.
+- Not done: an eval with the real model. There are no real tasks yet (`TODO(human)`, below).
+
+### Assumptions and decisions (please review)
+- **Evals use the normal pipeline and budgets.** Their spend counts towards the daily and monthly budgets, so
+  a large eval can use up a day's budget for real tasks. Run big evals outside working hours, or raise the
+  budget for that day.
+- **Today's `.agents/` is used on old code**, so the eval measures today's rules and config, not those of the
+  time of the fix. If old code no longer builds with today's commands, that task fails for every rule set.
+  Drop such tasks from `tasks.yaml`.
+- **Hidden tests = files the fix commit changed under `paths.tester_can_write`.** A fix without its own test
+  is graded only on Reviewer approval plus build/tests, and the report notes this.
+- **Sequential only.** Parallel runs can come later; they would need per-eval worker limits.
+- **No new migration**: eval runs are normal runs, and the label comes from `created_by`.
+
+### Open questions
+- **The 20–30 real eval tasks** for `rezerv-backend` (`TODO(human)`, §17 item 8). Someone who knows the
+  history should pick past bugs and small features with a clean fix commit that includes tests. The fixture's
+  `tasks.yaml` stays empty.
+- Should eval runs have their own daily budget, separate from real work?
 
 ---
 
