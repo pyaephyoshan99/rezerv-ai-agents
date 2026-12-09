@@ -142,7 +142,7 @@ export function ApprovalCard({
           This plan changed to v{plan.version} while you had it open. Read it again before you decide.
         </p>
       )}
-      {plan ? <PlanSections plan={plan.plan} feedback={plan.feedback} /> : <Text>No plan recorded yet.</Text>}
+      {plan ? <PlanSections plan={plan.plan} feedback={item.requested_changes} /> : <Text>No plan recorded yet.</Text>}
 
       {done && <p className="ok">{done}</p>}
       <ErrorNote error={error} />

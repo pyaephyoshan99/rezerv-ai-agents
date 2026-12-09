@@ -171,7 +171,9 @@ class RunDetail(_Model):
 
 class Approval(_Model):
     run: RunSummary
-    plan: PlanOut | None
+    plan: PlanOut | None  # the latest version, the one to decide on
+    # The feedback that produced it: saved on the previous version when someone asked for a revision.
+    requested_changes: str | None
 
 
 class ApproveIn(_Model):
@@ -279,9 +281,13 @@ def create_console_app(
         except RunNotFoundError:
             raise HTTPException(404, f"run not found: {run_id}") from None
 
-    async def latest_plan(run_id: str) -> PlanOut | None:
-        plans = await store.plans(run_id)
-        return PlanOut.model_validate(plans[-1], from_attributes=True) if plans else None
+    async def approval(run: Run, cost: float) -> Approval:
+        plans = await store.plans(run.id)
+        return Approval(
+            run=await summary(run, cost),
+            plan=PlanOut.model_validate(plans[-1], from_attributes=True) if plans else None,
+            requested_changes=plans[-2].feedback if len(plans) > 1 else None,
+        )
 
     async def decide(
         run_id: str, decision: Decision, *, plan_version: int | None, feedback: str = "", rule: str = ""
@@ -374,11 +380,7 @@ def create_console_app(
     @router.get("/approvals")
     async def approvals() -> dict[str, list[Approval]]:
         rows = await store.runs_with_cost(limit=500, states=[RunState.AWAITING_APPROVAL])
-        return {
-            "approvals": [
-                Approval(run=await summary(run, cost), plan=await latest_plan(run.id)) for run, cost in rows
-            ]
-        }
+        return {"approvals": [await approval(run, cost) for run, cost in rows]}
 
     @router.post("/runs/{run_id}/approve")
     async def approve(run_id: str, body: ApproveIn) -> DecisionOut:

@@ -112,6 +112,19 @@ describe("approvals", () => {
     expect(screen.getByText("Plan v2")).toBeTruthy();
   });
 
+  it("shows the changes that produced a revised plan", () => {
+    const item = { ...approval(), requested_changes: "Also cover 23:00 to 00:00." };
+    if (item.plan) item.plan = { ...item.plan, version: 2 };
+    render(<ApprovalCard item={item} onDone={() => undefined} />);
+    expect(screen.getByText("Changes requested for this version")).toBeTruthy();
+    expect(screen.getByText("Also cover 23:00 to 00:00.")).toBeTruthy();
+  });
+
+  it("shows no requested changes for a first plan", () => {
+    render(<ApprovalCard item={approval()} onDone={() => undefined} />);
+    expect(screen.queryByText("Changes requested for this version")).toBeNull();
+  });
+
   it("renders task and plan text as text, never as HTML", () => {
     const item = approval({ title: '<img src=x onerror="alert(1)">' });
     if (item.plan) item.plan.plan = { ...item.plan.plan, summary: "<script>alert(1)</script>" };
