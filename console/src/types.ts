@@ -63,7 +63,8 @@ export interface PlanVersion {
 
 export interface Approval {
   run: RunSummary;
-  plan: PlanVersion | null;
+  plan: PlanVersion | null; // the latest version, the one to decide on
+  requested_changes: string | null; // the feedback that produced it (saved on the previous version)
 }
 
 export interface RunEvent {

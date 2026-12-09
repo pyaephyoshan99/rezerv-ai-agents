@@ -19,7 +19,23 @@ Status of the build, one milestone at a time (`BUILD_SPEC.md` section 16).
 | M9b: Bug protocol (monitoring, watch job) | Deferred by the pilot owner (needs the monitoring tool, §17 item 9) |
 | H1: Hardening from the 2026-12-08 review | **Done, merged** (PR #14, 2026-12-08) |
 | U1: Console layout | **Done, merged** (PR #15, 2026-12-08) |
-| H2a: Approval tied to the plan version | **Built; awaiting human review** (branch `h2a-approval-version`) |
+| H2a: Approval tied to the plan version | **Done, merged** (PR #17, 2026-12-08) |
+| Fix: requested changes shown above a revised plan | **Built; awaiting human review** (branch `fix-revision-feedback`) |
+
+---
+
+## Fix: requested changes shown above a revised plan (2026-12-09)
+
+The Approvals card has a "Changes requested for this version" box, added in U1, but it never appeared. The
+feedback is saved on the plan it was given on (v1), and the queue sends only the newest plan (v2), whose own
+feedback is empty while it waits. Found while recording the Request changes scene for the walkthrough video.
+The run detail page was not affected ("Feedback on v1: ...").
+
+- `GET /approvals`: each item now has `requested_changes`, the feedback saved on the previous version
+  (`null` for a first plan).
+- The Console card shows that above the plan, instead of the waiting plan's own (empty) feedback.
+- Tests: an API test (revise to v2, the item carries v1's feedback) and two component tests. All three
+  failed before the fix.
 
 ---
 

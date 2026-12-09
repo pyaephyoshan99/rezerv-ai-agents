@@ -170,6 +170,16 @@ async def test_approvals_lists_waiting_runs_with_their_plan(rig: Rig) -> None:
     assert approvals[0]["plan"]["plan"]["acceptance_criteria"][0]["id"] == "AC1"
 
 
+async def test_approvals_show_the_changes_that_produced_a_revised_plan(rig: Rig) -> None:
+    run = await rig.waiting_run()
+    (first,) = (await rig.get("/approvals"))["approvals"]
+    assert first["requested_changes"] is None  # v1 was not asked for
+    await _revised_to_v2(rig, run)
+    (item,) = (await rig.get("/approvals"))["approvals"]
+    assert item["plan"]["version"] == 2
+    assert item["requested_changes"] == "more"  # saved on v1, shown with v2
+
+
 async def test_me(rig: Rig) -> None:
     assert (await rig.get("/me"))["actor"] == ACTOR
 

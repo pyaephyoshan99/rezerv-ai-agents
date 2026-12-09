@@ -41,6 +41,7 @@ export function approval(overrides: Partial<RunSummary> = {}): Approval {
         out_of_scope: [],
       },
     },
+    requested_changes: null,
   };
 }
 
